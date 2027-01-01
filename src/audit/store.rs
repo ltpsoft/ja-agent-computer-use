@@ -266,6 +266,28 @@ pub fn redact_json_value(val: &Value) -> Value {
     }
 }
 
+/// Estimate LLM tokens for text/JSON (~4 chars per token).
+pub fn estimate_text_tokens(text: &str) -> u64 {
+    let chars = text.chars().count();
+    if chars == 0 {
+        0
+    } else {
+        ((chars + 3) / 4) as u64
+    }
+}
+
+/// Estimate vision-model image tokens from raw PNG/JPEG bytes using `(width * height) / 750`
+/// (matches Anthropic/Gemini/OpenAI high-detail image tokenization within ~15%).
+pub fn estimate_image_tokens(img_bytes: &[u8]) -> u64 {
+    if let Ok(img) = image::load_from_memory(img_bytes) {
+        let pixels = (img.width() as u64) * (img.height() as u64);
+        (pixels / 750).max(85)
+    } else {
+        // Fallback if header unreadable
+        ((img_bytes.len() as u64) / 1000).max(85)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEventRow {
     pub id: String,
@@ -281,6 +303,9 @@ pub struct AuditEventRow {
     pub status: String,
     pub error: Option<String>,
     pub duration_ms: u64,
+    pub llm_turn_ms: u64,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
     pub screenshot_file: Option<String>,
     pub before_screenshot_file: Option<String>,
 }
@@ -292,6 +317,9 @@ pub struct AuditStats {
     pub frames: u64,
     pub errors: u64,
     pub avg_ms: f64,
+    pub avg_llm_turn_ms: f64,
+    pub total_tokens_in: u64,
+    pub total_tokens_out: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -303,6 +331,9 @@ pub struct SessionSummary {
     pub event_count: u64,
     pub frame_count: u64,
     pub error_count: u64,
+    pub total_tokens_in: u64,
+    pub total_tokens_out: u64,
+    pub avg_llm_turn_ms: f64,
     pub apps: Vec<String>,
 }
 
@@ -347,6 +378,9 @@ impl AuditStore {
                 status TEXT NOT NULL,
                 error TEXT,
                 duration_ms INTEGER NOT NULL,
+                llm_turn_ms INTEGER NOT NULL DEFAULT 0,
+                tokens_in INTEGER NOT NULL DEFAULT 0,
+                tokens_out INTEGER NOT NULL DEFAULT 0,
                 screenshot_file TEXT,
                 before_screenshot_file TEXT
              );
@@ -354,6 +388,15 @@ impl AuditStore {
              CREATE INDEX IF NOT EXISTS idx_audit_tool ON audit_events(tool);
              CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_events(session_id);",
         )?;
+
+        // Non-destructive schema migration for existing audit.db files
+        for alter in [
+            "ALTER TABLE audit_events ADD COLUMN llm_turn_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE audit_events ADD COLUMN tokens_in INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE audit_events ADD COLUMN tokens_out INTEGER NOT NULL DEFAULT 0",
+        ] {
+            let _ = conn.execute(alter, []);
+        }
 
         let save_screenshots = std::env::var("JA_COMPUTER_SAVE_SCREENSHOTS")
             .map(|v| !matches!(v.to_lowercase().as_str(), "0" | "false" | "no"))
@@ -466,6 +509,9 @@ impl AuditStore {
         status: &str,
         error: Option<&str>,
         duration_ms: u64,
+        llm_turn_ms: u64,
+        tokens_in: u64,
+        tokens_out: u64,
         app_name: &str,
         window_title: &str,
         before_frame: Option<(&[u8], &str)>,
@@ -505,6 +551,9 @@ impl AuditStore {
             status: status.to_string(),
             error: safe_error,
             duration_ms,
+            llm_turn_ms,
+            tokens_in,
+            tokens_out,
             screenshot_file: screenshot_file.clone(),
             before_screenshot_file: before_screenshot_file.clone(),
         };
@@ -514,8 +563,9 @@ impl AuditStore {
                 "INSERT INTO audit_events (
                     id, session_id, client, ts, tool, app_name, window_title,
                     params_json, result_summary, meta_json, status, error, duration_ms,
+                    llm_turn_ms, tokens_in, tokens_out,
                     screenshot_file, before_screenshot_file
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     row.id,
                     row.session_id,
@@ -530,6 +580,9 @@ impl AuditStore {
                     row.status,
                     row.error,
                     row.duration_ms as i64,
+                    row.llm_turn_ms as i64,
+                    row.tokens_in as i64,
+                    row.tokens_out as i64,
                     row.screenshot_file,
                     row.before_screenshot_file,
                 ],
@@ -592,6 +645,7 @@ impl AuditStore {
         let sql = format!(
             "SELECT id, session_id, client, ts, tool, app_name, window_title,
                     params_json, result_summary, meta_json, status, error, duration_ms,
+                    llm_turn_ms, tokens_in, tokens_out,
                     screenshot_file, before_screenshot_file
              FROM audit_events {} ORDER BY ts DESC LIMIT ?",
             where_sql
@@ -608,8 +662,18 @@ impl AuditStore {
     }
 
     pub fn stats(&self) -> AuditStats {
+        let empty = AuditStats {
+            total: 0,
+            sessions: 0,
+            frames: 0,
+            errors: 0,
+            avg_ms: 0.0,
+            avg_llm_turn_ms: 0.0,
+            total_tokens_in: 0,
+            total_tokens_out: 0,
+        };
         let Ok(conn) = self.conn.lock() else {
-            return AuditStats { total: 0, sessions: 0, frames: 0, errors: 0, avg_ms: 0.0 };
+            return empty;
         };
         conn.query_row(
             "SELECT
@@ -619,21 +683,28 @@ impl AuditStore {
                                    OR (before_screenshot_file IS NOT NULL AND before_screenshot_file != '')
                                  THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0),
-                COALESCE(AVG(duration_ms), 0.0)
+                COALESCE(AVG(duration_ms), 0.0),
+                COALESCE(AVG(CASE WHEN llm_turn_ms > 0 THEN llm_turn_ms END), 0.0),
+                COALESCE(SUM(tokens_in), 0),
+                COALESCE(SUM(tokens_out), 0)
              FROM audit_events",
             [],
             |r| {
                 let avg: f64 = r.get(4)?;
+                let avg_llm: f64 = r.get(5)?;
                 Ok(AuditStats {
                     total: r.get::<_, i64>(0)?.max(0) as u64,
                     sessions: r.get::<_, i64>(1)?.max(0) as u64,
                     frames: r.get::<_, i64>(2)?.max(0) as u64,
                     errors: r.get::<_, i64>(3)?.max(0) as u64,
                     avg_ms: (avg * 10.0).round() / 10.0,
+                    avg_llm_turn_ms: (avg_llm * 10.0).round() / 10.0,
+                    total_tokens_in: r.get::<_, i64>(6)?.max(0) as u64,
+                    total_tokens_out: r.get::<_, i64>(7)?.max(0) as u64,
                 })
             },
         )
-        .unwrap_or(AuditStats { total: 0, sessions: 0, frames: 0, errors: 0, avg_ms: 0.0 })
+        .unwrap_or(empty)
     }
 
     pub fn list_sessions(&self, limit: usize) -> Vec<SessionSummary> {
@@ -652,6 +723,9 @@ impl AuditStore {
                                    OR (before_screenshot_file IS NOT NULL AND before_screenshot_file != '')
                                  THEN 1 ELSE 0 END), 0) AS frame_count,
                 COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0) AS error_count,
+                COALESCE(SUM(tokens_in), 0) AS total_tokens_in,
+                COALESCE(SUM(tokens_out), 0) AS total_tokens_out,
+                COALESCE(AVG(CASE WHEN llm_turn_ms > 0 THEN llm_turn_ms END), 0.0) AS avg_llm_turn_ms,
                 COALESCE(GROUP_CONCAT(DISTINCT CASE WHEN app_name != '' THEN app_name END), '') AS apps
              FROM audit_events
              GROUP BY session_id
@@ -662,7 +736,8 @@ impl AuditStore {
         };
 
         let rows = stmt.query_map([lim], |r| {
-            let apps_csv: String = r.get(7)?;
+            let apps_csv: String = r.get(10)?;
+            let avg_llm: f64 = r.get(9)?;
             let apps = apps_csv
                 .split(',')
                 .map(|s| s.trim().to_string())
@@ -676,6 +751,9 @@ impl AuditStore {
                 event_count: r.get::<_, i64>(4)?.max(0) as u64,
                 frame_count: r.get::<_, i64>(5)?.max(0) as u64,
                 error_count: r.get::<_, i64>(6)?.max(0) as u64,
+                total_tokens_in: r.get::<_, i64>(7)?.max(0) as u64,
+                total_tokens_out: r.get::<_, i64>(8)?.max(0) as u64,
+                avg_llm_turn_ms: (avg_llm * 10.0).round() / 10.0,
                 apps,
             })
         });
@@ -693,6 +771,7 @@ impl AuditStore {
         let Ok(mut stmt) = conn.prepare(
             "SELECT id, session_id, client, ts, tool, app_name, window_title,
                     params_json, result_summary, meta_json, status, error, duration_ms,
+                    llm_turn_ms, tokens_in, tokens_out,
                     screenshot_file, before_screenshot_file
              FROM audit_events WHERE session_id = ?1 ORDER BY ts ASC",
         ) else {
@@ -739,8 +818,11 @@ fn row_to_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<AuditEventRow> {
         status: r.get(10)?,
         error: r.get(11)?,
         duration_ms: r.get::<_, i64>(12)?.max(0) as u64,
-        screenshot_file: r.get(13)?,
-        before_screenshot_file: r.get(14)?,
+        llm_turn_ms: r.get::<_, i64>(13)?.max(0) as u64,
+        tokens_in: r.get::<_, i64>(14)?.max(0) as u64,
+        tokens_out: r.get::<_, i64>(15)?.max(0) as u64,
+        screenshot_file: r.get(16)?,
+        before_screenshot_file: r.get(17)?,
     })
 }
 

@@ -56,6 +56,7 @@ pub struct ToolRegistry {
     pub rate_limiter: RateLimiter,
     pub session_id: String,
     pub client_name: String,
+    last_tool_end: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl ToolRegistry {
@@ -108,6 +109,7 @@ impl ToolRegistry {
             rate_limiter,
             client_name: session_id.clone(),
             session_id,
+            last_tool_end: std::sync::Mutex::new(None),
         };
         reg.register_all();
         reg
@@ -143,6 +145,7 @@ impl ToolRegistry {
             rate_limiter: RateLimiter::new(true, 30, 1),
             session_id: session_id.to_string(),
             client_name: self.client_name.clone(),
+            last_tool_end: std::sync::Mutex::new(None),
         };
         reg.register_all();
         reg
@@ -249,6 +252,18 @@ impl ToolRegistry {
             None
         };
 
+        // Measure LLM turn/thinking time since the previous tool call finished in this session
+        // (cap at 5 minutes so human idle gaps don't skew LLM turn averages).
+        let call_arrived = std::time::Instant::now();
+        let llm_turn_ms = self
+            .last_tool_end
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .map(|prev| call_arrived.saturating_duration_since(prev).as_millis() as u64)
+            .filter(|&ms| ms <= 300_000)
+            .unwrap_or(0);
+
         // Execute
         let start = std::time::Instant::now();
         let ctx = McpContext {
@@ -287,6 +302,11 @@ impl ToolRegistry {
             }
         }
 
+        // Update last_tool_end for measuring the next LLM turn duration
+        if let Ok(mut guard) = self.last_tool_end.lock() {
+            *guard = Some(std::time::Instant::now());
+        }
+
         // Persistent SQLite Audit & Replay Store
         if let Some(ref store) = self.audit_store {
             if !matches!(name, "audit_recent" | "audit_summary") {
@@ -304,16 +324,37 @@ impl ToolRegistry {
                     None
                 };
 
-                let (status, summary, err_opt) = match &result {
+                let args_serialized = serde_json::to_string(&args).unwrap_or_default();
+                let tokens_in = crate::audit::estimate_text_tokens(name)
+                    + crate::audit::estimate_text_tokens(&args_serialized);
+
+                let (status, summary, err_opt, tokens_out) = match &result {
                     Ok(val) => {
-                        let summ = if name == "computer_screenshot" {
-                            "{\"type\":\"image\",\"mimeType\":\"image/png\"}".to_string()
+                        if name == "computer_screenshot" {
+                            let img_tokens = after_frame_owned
+                                .as_ref()
+                                .map(|(b, _)| crate::audit::estimate_image_tokens(b))
+                                .unwrap_or(85);
+                            (
+                                "ok",
+                                format!("{{\"type\":\"image\",\"mimeType\":\"image/png\",\"est_tokens\":{}}}", img_tokens),
+                                None,
+                                img_tokens,
+                            )
                         } else {
-                            serde_json::to_string(val).unwrap_or_default()
-                        };
-                        ("ok", summ, None)
+                            let serialized = serde_json::to_string(val).unwrap_or_default();
+                            let out_toks = val
+                                .get("tokens_used")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or_else(|| crate::audit::estimate_text_tokens(&serialized));
+                            ("ok", serialized, None, out_toks)
+                        }
                     }
-                    Err(e) => ("error", String::new(), Some(e.to_string())),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let out_toks = crate::audit::estimate_text_tokens(&msg);
+                        ("error", String::new(), Some(msg), out_toks)
+                    }
                 };
 
                 store.record(
@@ -326,6 +367,9 @@ impl ToolRegistry {
                     status,
                     err_opt.as_deref(),
                     duration_ms,
+                    llm_turn_ms,
+                    tokens_in,
+                    tokens_out,
                     "",
                     "",
                     before_jpeg.as_deref().map(|b| (b, "jpg")),

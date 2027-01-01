@@ -106,12 +106,13 @@
     .event.error { border-color: rgba(239, 68, 68, 0.45); }
     .event-head {
       display: grid;
-      grid-template-columns: 86px 104px 168px 1fr 82px 72px;
+      grid-template-columns: 80px 96px 158px 1fr 118px 82px 72px;
       align-items: center;
       gap: 10px;
       padding: 11px 14px;
       cursor: pointer;
     }
+    .tok-meta { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; color: #a5b4fc; text-align: right; white-space: nowrap; }
     .event-head:hover { background: rgba(139, 92, 246, 0.06); }
     .ts { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; color: var(--muted); }
     .client-badge {
@@ -287,7 +288,9 @@
       <div class="stat-card"><div class="stat-label">Sessions</div><div class="stat-val" id="stSessions">0</div></div>
       <div class="stat-card"><div class="stat-label">Captured Frames</div><div class="stat-val" id="stFrames">0</div></div>
       <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val" id="stErrors">0</div></div>
-      <div class="stat-card"><div class="stat-label">Avg Latency</div><div class="stat-val" id="stAvg">0 ms</div></div>
+      <div class="stat-card"><div class="stat-label">Avg Tool Latency</div><div class="stat-val" id="stAvg">0 ms</div></div>
+      <div class="stat-card"><div class="stat-label">Avg LLM Turn</div><div class="stat-val" id="stLlmTurn">0 ms</div></div>
+      <div class="stat-card"><div class="stat-label">Tokens (In / Out)</div><div class="stat-val" id="stTokens" style="font-size:19px">0 / 0</div></div>
     </section>
 
     <section class="toolbar">
@@ -400,6 +403,19 @@
       try { return JSON.parse(str || "{}"); } catch (_) { return {}; }
     }
 
+    function fmtNum(n) {
+      const num = Number(n || 0);
+      if (num >= 1000000) return (num / 1000000).toFixed(1) + "M";
+      if (num >= 1000) return (num / 1000).toFixed(1) + "k";
+      return String(num);
+    }
+
+    function fmtMs(ms) {
+      const n = Number(ms || 0);
+      if (n >= 1000) return (n / 1000).toFixed(2) + " s";
+      return `${Math.round(n)} ms`;
+    }
+
     function renderEvent(ev) {
       const div = document.createElement("div");
       div.className = "event" + (ev.status === "error" ? " error" : "");
@@ -420,18 +436,26 @@
       const errHtml = ev.error
         ? `<div style="margin-top:10px"><div class="section-lbl" style="color:#fca5a5">Error</div><pre style="color:#fca5a5">${esc(ev.error)}</pre></div>`
         : "";
+      const llmTurnTxt = ev.llm_turn_ms > 0 ? fmtMs(ev.llm_turn_ms) : "—";
+      const tokTitle = `Tool tokens: ${ev.tokens_in || 0} in / ${ev.tokens_out || 0} out · LLM turn: ${llmTurnTxt}`;
       div.innerHTML = `
         <div class="event-head">
           <span class="ts">${fmtTime(ev.ts)}</span>
           <span class="client-badge" style="background:${clientColor(ev.client)}" title="${esc(ev.client || "agent")}">${esc(ev.client || "agent")}</span>
           <span class="tool-badge">${esc(ev.tool)}</span>
           <span class="target">${esc(target)}${title}</span>
-          <span class="dur">${ev.duration_ms} ms</span>
+          <span class="tok-meta" title="${esc(tokTitle)}">${fmtNum(ev.tokens_in)}&uarr; ${fmtNum(ev.tokens_out)}&darr;</span>
+          <span class="dur" title="Tool: ${ev.duration_ms} ms | LLM turn: ${llmTurnTxt}">${ev.duration_ms} ms</span>
           <span class="status ${ev.status}">${esc(ev.status)}</span>
         </div>
         <div class="event-body">
           <div style="margin-bottom:8px;color:#94a3b8;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
-            <div><b>Client:</b> ${esc(ev.client || "agent")} &nbsp;|&nbsp; <b>Session:</b> ${esc(ev.session_id)}</div>
+            <div>
+              <b>Client:</b> ${esc(ev.client || "agent")} &nbsp;|&nbsp;
+              <b>Session:</b> ${esc(ev.session_id)} &nbsp;|&nbsp;
+              <b>LLM Turn:</b> ${llmTurnTxt} &nbsp;|&nbsp;
+              <b>Tokens:</b> ${ev.tokens_in || 0} in / ${ev.tokens_out || 0} out
+            </div>
             <button class="replay-inline-btn" data-session="${esc(ev.session_id)}" data-event="${esc(ev.id)}">&#9654; Replay this session</button>
           </div>
           <div class="kv-grid">
@@ -485,6 +509,8 @@
       document.getElementById("stFrames").textContent = data.stats.frames;
       document.getElementById("stErrors").textContent = data.stats.errors;
       document.getElementById("stAvg").textContent = `${data.stats.avg_ms} ms`;
+      document.getElementById("stLlmTurn").textContent = fmtMs(data.stats.avg_llm_turn_ms);
+      document.getElementById("stTokens").textContent = `${fmtNum(data.stats.total_tokens_in)} / ${fmtNum(data.stats.total_tokens_out)}`;
 
       const list = document.getElementById("eventList");
       list.innerHTML = "";
@@ -697,7 +723,9 @@
 
       let detail = ev.app_name || ev.window_title || "";
       if (ev.status === "error" && ev.error) detail = `ERROR: ${ev.error}`;
-      document.getElementById("replayStepSummary").textContent = `${fmtTime(ev.ts)} · ${detail || ev.tool} (${ev.duration_ms} ms)`;
+      const turnPart = ev.llm_turn_ms > 0 ? ` · LLM ${fmtMs(ev.llm_turn_ms)}` : "";
+      const tokPart = ` · ${fmtNum(ev.tokens_in)}↑/${fmtNum(ev.tokens_out)}↓ tok`;
+      document.getElementById("replayStepSummary").textContent = `${fmtTime(ev.ts)} · ${detail || ev.tool} (tool ${ev.duration_ms} ms${turnPart}${tokPart})`;
 
       const stepsEl = document.getElementById("replaySteps");
       stepsEl.querySelectorAll(".replay-step").forEach((el, i) => {
@@ -801,7 +829,7 @@
           const opt = document.createElement("option");
           opt.value = s.session_id;
           const client = s.client || "agent";
-          opt.textContent = `[${client}] ${s.session_id} · ${s.event_count} steps (${s.frame_count} frames) · ${fmtTime(s.started_at)}`;
+          opt.textContent = `[${client}] ${s.session_id} · ${s.event_count} steps (${s.frame_count} frames) · ${fmtNum(s.total_tokens_in)}↑/${fmtNum(s.total_tokens_out)}↓ tok · LLM ${fmtMs(s.avg_llm_turn_ms)} · ${fmtTime(s.started_at)}`;
           sel.appendChild(opt);
         }
       }

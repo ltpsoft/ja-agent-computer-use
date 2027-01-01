@@ -453,6 +453,9 @@ async fn test_persistent_audit_store_and_redaction() {
         "ok",
         None,
         18,
+        1450,
+        14,
+        28,
         "Finder",
         "Desktop",
         Some((b"fake-before-jpg", "jpg")),
@@ -461,16 +464,25 @@ async fn test_persistent_audit_store_and_redaction() {
     assert!(ev.before_screenshot_file.is_some());
     assert!(ev.screenshot_file.is_some());
     assert!(!ev.params_json.contains("secret123"));
+    assert_eq!(ev.llm_turn_ms, 1450);
+    assert_eq!(ev.tokens_in, 14);
+    assert_eq!(ev.tokens_out, 28);
 
     let stats = store.stats();
     assert_eq!(stats.total, 1);
     assert_eq!(stats.sessions, 1);
     assert_eq!(stats.frames, 1);
+    assert_eq!(stats.total_tokens_in, 14);
+    assert_eq!(stats.total_tokens_out, 28);
+    assert_eq!(stats.avg_llm_turn_ms, 1450.0);
 
     let sessions = store.list_sessions(10);
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].session_id, "sess-1");
     assert_eq!(sessions[0].client, "antigravity");
+    assert_eq!(sessions[0].total_tokens_in, 14);
+    assert_eq!(sessions[0].total_tokens_out, 28);
+    assert_eq!(sessions[0].avg_llm_turn_ms, 1450.0);
 
     let events = store.get_session_events("sess-1");
     assert_eq!(events.len(), 1);
