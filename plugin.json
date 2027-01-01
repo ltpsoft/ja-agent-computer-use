@@ -1,0 +1,5 @@
+{
+  "name": "ja-agent-computer-use",
+  "version": "0.2.0",
+  "description": "Cross-platform native desktop control MCP server for AI coding agents (Antigravity, Claude Code, OpenCode, Cursor, Codex) with native accessibility trees, Retina-aware capture, and double-Escape hardware kill switch."
+}

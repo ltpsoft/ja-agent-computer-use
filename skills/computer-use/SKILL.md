@@ -1,0 +1,25 @@
+---
+name: computer-use
+description: Control the host desktop across macOS, Linux, and Windows via native OS accessibility trees (AXUIElement / AT-SPI2 / UIA), native input simulation (CGEvent / SendInput / xdotool-ydotool), Retina-aware screenshots, and a Skydive-style double-Escape hardware kill switch.
+---
+
+# Computer Use (`ja-agent-computer-use`)
+
+Use this skill when you need to inspect or control native desktop applications (beyond browser-only tasks handled by `browser-use`).
+
+## Recommended Workflow
+
+1. **Preflight permissions & display geometry first:**
+   - Call `system/permissions` to verify OS permissions (on macOS, checks Accessibility and Screen Recording TCC status).
+   - Call `computer/display_info` to check logical dimensions and Retina/HiDPI `scale_factor`. Note that all mouse coordinates and accessibility bounds are in **logical points**.
+2. **Accessibility-first (fast, deterministic, zero vision cost):**
+   - Call `a11y/tree` (with `depth: 5` or `6`) or `a11y/find` (`role`, `label`, or `text`) to locate buttons, inputs, menus, and windows.
+   - Use `a11y/click` or `a11y/type` with the returned `ref_id` (`e1`, `e2`, …) whenever possible.
+   - Use `system/windows` (`action: "list"` / `action: "focus"`) to switch apps or raise windows cleanly.
+3. **Vision fallback (when a11y is sparse or canvas-based):**
+   - Call `computer/screenshot` with `max_width: 1280` (strongly recommended on Retina/4K displays to save tokens) and optional `region`.
+   - Use `computer/click`, `computer/type`, `computer/key`, `computer/scroll`, and `computer/drag` with logical coordinates.
+4. **Safety & Emergency Kill Switch:**
+   - The user can **double-press `Escape` within 1 second** at any time to immediately trip the hardware kill switch and halt all desktop actions.
+   - If a tool reports `"Kill switch is active"`, stop immediately, check with the user, and only call `safety/kill_switch` (`action: "reset"`) once the user confirms.
+   - Use `audit/recent` or `health/get` to inspect recent actions and server status.

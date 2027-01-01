@@ -1,0 +1,7 @@
+{
+  "name": "ja-agent-computer-use",
+  "version": "0.2.0",
+  "description": "Cross-platform native desktop control MCP server for Claude Code and other MCP agents with native AXUIElement/AT-SPI2/UIA accessibility trees, fast screen capture, and double-Escape kill switch.",
+  "mcpServers": "./mcp_config.json",
+  "skills": "./skills"
+}

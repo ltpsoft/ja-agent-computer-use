@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "computer": {
+      "command": "target/release/ja-computer-use",
+      "args": [
+        "--transport",
+        "stdio"
+      ],
+      "env": {
+        "JA_COMPUTER_CLIENT": "antigravity"
+      }
+    }
+  }
+}
