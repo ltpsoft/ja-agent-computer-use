@@ -198,8 +198,8 @@ impl ToolRegistry {
                     if crate::audit::is_sensitive_field(&info.role, &info.label) {
                         is_password_action = true;
                         if let Some(obj) = audit_args.as_object_mut() {
-                            if obj.contains_key("text") {
-                                obj.insert("text".into(), serde_json::json!("[REDACTED_PASSWORD]"));
+                            if let Some(raw_text) = obj.get("text").and_then(|v| v.as_str()).map(String::from) {
+                                obj.insert("text".into(), serde_json::json!(crate::audit::mask_secret(&raw_text)));
                             }
                         }
                     }

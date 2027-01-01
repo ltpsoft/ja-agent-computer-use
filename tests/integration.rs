@@ -439,8 +439,8 @@ async fn test_persistent_audit_store_and_redaction() {
         "note": "key sk-1234567890abcdef1234567890",
         "x": 100
     }));
-    assert_eq!(redacted["password"], "[REDACTED]");
-    assert!(!redacted["note"].as_str().unwrap().contains("sk-1234567890"));
+    assert_eq!(redacted["password"], "supe***word");
+    assert_eq!(redacted["note"], "key sk-1***7890");
     assert_eq!(redacted["x"], 100);
 
     let ev = store.record(
@@ -482,29 +482,40 @@ async fn test_persistent_audit_store_and_redaction() {
 
 #[tokio::test]
 async fn test_comprehensive_credential_redaction() {
-    use ja_agent_computer_use::audit::{is_sensitive_field, redact_text};
+    use ja_agent_computer_use::audit::{is_sensitive_field, mask_secret, redact_text};
     use ja_agent_computer_use::safety::AuditLog;
 
+    assert_eq!(mask_secret("1234"), "[REDACTED]");
+    assert_eq!(mask_secret("hunter2"), "h***2");
+    assert_eq!(mask_secret("mykey12345"), "my***45");
+    assert_eq!(mask_secret("sk-ant-api03-1234567890abcdef1234567890"), "sk-a***7890");
+
     let samples = [
-        ("sk-ant-api03-1234567890abcdef1234567890", "sk-ant-"),
-        ("ghp_1234567890abcdefghij1234567890abcd", "ghp_"),
-        ("AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
-        ("AIzaSyD-1234567890abcdefghijklmnopqrstuv", "AIzaSyD"),
-        ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.sig1234567890abcdef", "eyJhbGci"),
-        ("postgres://admin:hunter2@db.example.com:5432/prod", "hunter2"),
-        ("https://api.example.com/cb?code=oauth_secret_99&api_key=mykey123", "mykey123"),
-        ("curl -u root:topsecret https://example.com", "topsecret"),
-        ("mysql --password=dbpass123 -h localhost", "dbpass123"),
-        ("export PGPASSWORD=supersecret && psql", "supersecret"),
-        ("-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----", "MIIEpAIBAAKCAQEA"),
+        ("sk-ant-api03-1234567890abcdef1234567890", "1234567890abcdef", "sk-a***7890"),
+        ("ghp_1234567890abcdefghij1234567890abcd", "1234567890abcdef", "ghp_***abcd"),
+        ("AKIAIOSFODNN7EXAMPLE", "IOSFODNN7EXA", "AKIA***MPLE"),
+        ("AIzaSyD-1234567890abcdefghijklmnopqrstuv", "1234567890abcdef", "AIza***stuv"),
+        ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.sig1234567890abcdef", "eyJzdWIiOiIxMjM0NTYifQ", "eyJh***cdef"),
+        ("postgres://admin:hunter2@db.example.com:5432/prod", "hunter2", "admin:h***2@"),
+        ("https://api.example.com/cb?code=oauth_secret_99&api_key=mykey12345", "mykey12345", "api_key=my***45"),
+        ("curl -u root:topsecret https://example.com", "topsecret", "root:to***et"),
+        ("mysql --password=dbpass123 -h localhost", "dbpass123", "--password=db***23"),
+        ("export PGPASSWORD=supersecret && psql", "supersecret", "PGPASSWORD=su***et"),
+        ("-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----", "MIIEpAIBAAKCAQEA", "[REDACTED_PRIVATE_KEY]"),
     ];
 
-    for (input, secret) in samples {
+    for (input, secret, expected_mask) in samples {
         let out = redact_text(input);
         assert!(
             !out.contains(secret),
             "Secret '{}' leaked in redacted output: {}",
             secret,
+            out
+        );
+        assert!(
+            out.contains(expected_mask),
+            "Expected masked preview '{}' in output: {}",
+            expected_mask,
             out
         );
     }

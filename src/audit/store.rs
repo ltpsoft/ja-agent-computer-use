@@ -158,21 +158,86 @@ pub fn ensure_auth_token(data_dir: &Path) -> Result<String> {
     Ok(tok)
 }
 
+/// Mask a secret value by keeping only the first and last few characters (e.g. `sk-a***7890`,
+/// `h***2`) so operators can identify which credential was used without exposing it.
+/// Very short values (<= 4 chars, e.g. PINs) are fully replaced with `[REDACTED]`.
+pub fn mask_secret(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    if trimmed.contains("***") || trimmed.starts_with("[REDACTED") {
+        return trimmed.to_string();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    let n = chars.len();
+    if n <= 4 {
+        return "[REDACTED]".to_string();
+    }
+    let keep = if n <= 8 {
+        1
+    } else if n <= 16 {
+        2
+    } else {
+        4
+    };
+    let head: String = chars[..keep].iter().collect();
+    let tail: String = chars[n - keep..].iter().collect();
+    format!("{}***{}", head, tail)
+}
+
+/// Mask `user:pass` pairs while preserving the username and masking the password.
+fn mask_user_pass(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    if let Some((user, pass)) = trimmed.split_once(':') {
+        format!("{}:{}", user, mask_secret(pass))
+    } else {
+        mask_secret(trimmed)
+    }
+}
+
 /// Redact PEM private keys, provider API keys, JWTs, Bearer/Basic auth, URL credentials,
-/// secret query params, env/key-value assignments, and CLI secret flags from text.
+/// secret query params, env/key-value assignments, and CLI secret flags from text,
+/// preserving only the first and last characters of each secret.
 pub fn redact_text(input: &str) -> String {
     if input.is_empty() {
         return String::new();
     }
     let p = redact_patterns();
     let s = p.pem.replace_all(input, "[REDACTED_PRIVATE_KEY]");
-    let s = p.url_creds.replace_all(&s, "${1}[REDACTED]@");
-    let s = p.url_query.replace_all(&s, "${1}[REDACTED]");
-    let s = p.bearer_basic.replace_all(&s, "${1} [REDACTED]");
-    let s = p.provider_tokens.replace_all(&s, "[REDACTED]");
-    let s = p.curl_user.replace_all(&s, "${1}[REDACTED]");
-    let s = p.cli_flags.replace_all(&s, "${1}[REDACTED]");
-    let s = p.kv_assign.replace_all(&s, "${1}${2}[REDACTED]");
+    let s = p.url_creds.replace_all(&s, |caps: &regex::Captures| {
+        format!("{}{}@", &caps[1], mask_user_pass(&caps[2]))
+    });
+    let s = p.url_query.replace_all(&s, |caps: &regex::Captures| {
+        let full = &caps[0];
+        let prefix = &caps[1];
+        let val = &full[prefix.len()..];
+        format!("{}{}", prefix, mask_secret(val))
+    });
+    let s = p.bearer_basic.replace_all(&s, |caps: &regex::Captures| {
+        let full = &caps[0];
+        let scheme = &caps[1];
+        let val = full[scheme.len()..].trim();
+        format!("{} {}", scheme, mask_secret(val))
+    });
+    let s = p.provider_tokens.replace_all(&s, |caps: &regex::Captures| mask_secret(&caps[0]));
+    let s = p.curl_user.replace_all(&s, |caps: &regex::Captures| {
+        let full = &caps[0];
+        let prefix = &caps[1];
+        let val = &full[prefix.len()..];
+        format!("{}{}", prefix, mask_user_pass(val))
+    });
+    let s = p.cli_flags.replace_all(&s, |caps: &regex::Captures| {
+        let full = &caps[0];
+        let prefix = &caps[1];
+        let val = &full[prefix.len()..];
+        format!("{}{}", prefix, mask_secret(val))
+    });
+    let s = p.kv_assign.replace_all(&s, |caps: &regex::Captures| {
+        let full = &caps[0];
+        let key = &caps[1];
+        let sep = &caps[2];
+        let sep_pos = full.find(sep).unwrap_or(key.len());
+        let val = full[sep_pos + sep.len()..].trim();
+        format!("{}{}{}", key, sep, mask_secret(val))
+    });
     s.into_owned()
 }
 
@@ -186,7 +251,11 @@ pub fn redact_json_value(val: &Value) -> Value {
             for (k, v) in map {
                 let kl = k.to_lowercase();
                 if SENSITIVE_KEY_SUBSTRINGS.iter().any(|s| kl.contains(s)) {
-                    out.insert(k.clone(), Value::String("[REDACTED]".into()));
+                    let masked = match v {
+                        Value::String(s) => mask_secret(s),
+                        _ => "[REDACTED]".into(),
+                    };
+                    out.insert(k.clone(), Value::String(masked));
                 } else {
                     out.insert(k.clone(), redact_json_value(v));
                 }
