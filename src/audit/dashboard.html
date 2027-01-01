@@ -53,6 +53,61 @@
       background: var(--panel); border: 1px solid var(--border);
       font-size: 12px; font-weight: 600;
     }
+    .pill.clickable { cursor: pointer; }
+    .pill.clickable:hover { border-color: var(--purple-light); background: var(--panel-2); }
+    .policy-modal {
+      width: min(760px, 96vw);
+      max-height: 88vh;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.65);
+    }
+    .policy-form {
+      padding: 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .policy-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .policy-field label {
+      display: block;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--purple-light);
+      margin-bottom: 5px;
+    }
+    .policy-field textarea {
+      width: 100%;
+      min-height: 88px;
+      background: #0b0b12;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 8px 10px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      resize: vertical;
+    }
+    .policy-hint { font-size: 11px; color: var(--muted); margin-top: 3px; }
+    .policy-toggles { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; }
+    .policy-toggles label { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
+    .policy-toggles input[type="checkbox"] { min-width: 0; width: auto; accent-color: #7c3aed; }
+    .policy-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px 16px; border-top: 1px solid var(--border); background: var(--panel-2);
+    }
+    @media (max-width: 680px) { .policy-grid { grid-template-columns: 1fr; } }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
     .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
     button {
@@ -277,7 +332,7 @@
       </div>
       <div class="controls">
         <div class="pill"><span id="permDot" class="dot"></span><span id="permText">Checking OS…</span></div>
-        <div class="pill" id="policyPill" title="Active Policy Engine rules">Policy: active</div>
+        <div class="pill clickable" id="policyPill" title="Click to edit Whitelist &amp; Blacklist Policy Rules">Policy: active</div>
         <button id="refreshBtn" title="Refresh status and audit history">&#8635; Refresh</button>
         <button id="replayOpenBtn" class="primary">&#9654; Replay Session</button>
         <button id="killBtn">Emergency Halt</button>
@@ -328,6 +383,76 @@
     <section id="eventList" class="list">
       <div class="empty">No desktop invocations recorded yet. Connect an AI coding agent to see live activity &amp; replay frames here.</div>
     </section>
+  </div>
+
+  <!-- Policy Whitelist / Blacklist Editor Modal -->
+  <div id="policyModal" class="replay-backdrop" aria-hidden="true">
+    <div class="policy-modal">
+      <div class="replay-head">
+        <div class="replay-head-left">
+          <strong>Policy Engine — Whitelist &amp; Blacklist</strong>
+        </div>
+        <div class="replay-head-right">
+          <button id="policyCloseBtn" title="Close (Esc)">Close</button>
+        </div>
+      </div>
+      <div class="policy-form">
+        <div class="policy-toggles">
+          <label><input id="polEnabled" type="checkbox" checked /> Policy Enforcement Enabled</label>
+          <label><input id="polDryRun" type="checkbox" /> Dry-Run Preview Mode (simulate clicks/keys without executing)</label>
+        </div>
+        <div class="policy-grid">
+          <div class="policy-field">
+            <label for="polBlockedApps">Blocked Apps (Blacklist)</label>
+            <textarea id="polBlockedApps" placeholder="1Password&#10;Keychain Access&#10;Bitwarden"></textarea>
+            <div class="policy-hint">One app per line (or comma-separated). Password managers blocked by default.</div>
+          </div>
+          <div class="policy-field">
+            <label for="polAllowedApps">Allowed Apps (Whitelist — optional)</label>
+            <textarea id="polAllowedApps" placeholder="Leave empty to allow all non-blocked apps"></textarea>
+            <div class="policy-hint">When non-empty, ONLY these desktop apps may be controlled.</div>
+          </div>
+          <div class="policy-field">
+            <label for="polBlockedTools">Blocked Tools (Blacklist)</label>
+            <textarea id="polBlockedTools" placeholder="system_command&#10;system_*"></textarea>
+            <div class="policy-hint">Supports wildcards (e.g. <code>system_*</code>). Takes precedence over allowlist.</div>
+          </div>
+          <div class="policy-field">
+            <label for="polAllowedTools">Allowed Tools (Whitelist — optional)</label>
+            <textarea id="polAllowedTools" placeholder="Leave empty to allow all non-blocked tools"></textarea>
+            <div class="policy-hint">When non-empty, ONLY matching tools can run.</div>
+          </div>
+          <div class="policy-field">
+            <label for="polBlockedNet">Blocked Domains / Sites (Blacklist)</label>
+            <textarea id="polBlockedNet" placeholder="*.bank.com&#10;mail.google.com"></textarea>
+            <div class="policy-hint">Supports wildcard subdomains (<code>*.example.com</code>).</div>
+          </div>
+          <div class="policy-field">
+            <label for="polAllowedNet">Allowed Domains / Sites (Whitelist — optional)</label>
+            <textarea id="polAllowedNet" placeholder="Leave empty to allow all non-blocked http(s) sites"></textarea>
+            <div class="policy-hint">Strict <code>http://</code> and <code>https://</code> schemes only.</div>
+          </div>
+          <div class="policy-field">
+            <label for="polBlockedCmd">Blocked Shell Commands (Blacklist)</label>
+            <textarea id="polBlockedCmd" placeholder="rm -rf /&#10;mkfs&#10;shutdown"></textarea>
+            <div class="policy-hint">Substring patterns blocked in <code>system_command</code>.</div>
+          </div>
+          <div class="policy-field">
+            <label for="polAllowedCmd">Allowed Shell Commands (Whitelist — optional)</label>
+            <textarea id="polAllowedCmd" placeholder="git&#10;ls&#10;cargo"></textarea>
+            <div class="policy-hint">When set, shell chaining (<code>; &amp;&amp; | ` $()</code>) is automatically blocked.</div>
+          </div>
+        </div>
+        <div id="polStatusMsg" style="font-size:12px;min-height:16px;color:var(--green)"></div>
+      </div>
+      <div class="policy-foot">
+        <button id="policyResetBtn" class="danger">Reset to Defaults</button>
+        <div style="display:flex;gap:8px">
+          <button id="policyCancelBtn">Cancel</button>
+          <button id="policySaveBtn" class="primary">Save &amp; Apply Live</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Session Replay Modal -->
@@ -925,6 +1050,110 @@
       else if (e.key === "ArrowLeft") { stopReplayTimer(); renderReplayStep(replayState.index - 1); }
       else if (e.key === "ArrowRight") { stopReplayTimer(); renderReplayStep(replayState.index + 1); }
       else if (e.key === " ") { e.preventDefault(); document.getElementById("replayPlayBtn").click(); }
+    });
+
+    // --- Live Policy Editor Modal (Whitelist & Blacklist) ---
+    let currentAllowedPaths = [];
+
+    function listToLines(arr) {
+      return Array.isArray(arr) ? arr.join("\n") : "";
+    }
+
+    function linesToList(val) {
+      return String(val || "")
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+
+    function fillPolicyForm(p) {
+      document.getElementById("polEnabled").checked = Boolean(p.enabled ?? true);
+      document.getElementById("polDryRun").checked = Boolean(p.dry_run ?? false);
+      document.getElementById("polBlockedApps").value = listToLines(p.blocked_apps);
+      document.getElementById("polAllowedApps").value = listToLines(p.allowed_apps);
+      document.getElementById("polBlockedTools").value = listToLines(p.blocked_tools);
+      document.getElementById("polAllowedTools").value = listToLines(p.allowed_tools);
+      document.getElementById("polBlockedNet").value = listToLines(p.blocked_network);
+      document.getElementById("polAllowedNet").value = listToLines(p.allowed_network);
+      document.getElementById("polBlockedCmd").value = listToLines(p.blocked_commands);
+      document.getElementById("polAllowedCmd").value = listToLines(p.allowed_commands);
+      currentAllowedPaths = Array.isArray(p.allowed_paths) ? p.allowed_paths : [];
+    }
+
+    async function openPolicyModal() {
+      const msg = document.getElementById("polStatusMsg");
+      msg.textContent = "";
+      const res = await apiFetch("/api/policy");
+      if (!res || !res.ok) return;
+      const data = await res.json();
+      fillPolicyForm(data.policy || {});
+      const modal = document.getElementById("policyModal");
+      modal.classList.add("open");
+      modal.setAttribute("aria-hidden", "false");
+    }
+
+    function closePolicyModal() {
+      const modal = document.getElementById("policyModal");
+      modal.classList.remove("open");
+      modal.setAttribute("aria-hidden", "true");
+    }
+
+    document.getElementById("policyPill").addEventListener("click", openPolicyModal);
+    document.getElementById("policyCloseBtn").addEventListener("click", closePolicyModal);
+    document.getElementById("policyCancelBtn").addEventListener("click", closePolicyModal);
+    document.getElementById("policyModal").addEventListener("click", (e) => {
+      if (e.target.id === "policyModal") closePolicyModal();
+    });
+
+    document.getElementById("policySaveBtn").addEventListener("click", async () => {
+      const msg = document.getElementById("polStatusMsg");
+      msg.style.color = "var(--muted)";
+      msg.textContent = "Saving…";
+      const payload = {
+        enabled: document.getElementById("polEnabled").checked,
+        dry_run: document.getElementById("polDryRun").checked,
+        allowed_paths: currentAllowedPaths,
+        blocked_apps: linesToList(document.getElementById("polBlockedApps").value),
+        allowed_apps: linesToList(document.getElementById("polAllowedApps").value),
+        blocked_tools: linesToList(document.getElementById("polBlockedTools").value),
+        allowed_tools: linesToList(document.getElementById("polAllowedTools").value),
+        blocked_network: linesToList(document.getElementById("polBlockedNet").value),
+        allowed_network: linesToList(document.getElementById("polAllowedNet").value),
+        blocked_commands: linesToList(document.getElementById("polBlockedCmd").value),
+        allowed_commands: linesToList(document.getElementById("polAllowedCmd").value),
+      };
+      const res = await apiFetch("/api/policy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res && res.ok) {
+        const data = await res.json();
+        fillPolicyForm(data.policy || payload);
+        msg.style.color = "var(--green)";
+        msg.textContent = "Saved & applied live (persisted to ~/.ja-agent-computer-use/policy.json).";
+        await loadStatus();
+      } else {
+        msg.style.color = "var(--red)";
+        msg.textContent = "Failed to save policy.";
+      }
+    });
+
+    document.getElementById("policyResetBtn").addEventListener("click", async () => {
+      if (!confirm("Reset whitelist & blacklist to default password-manager and safety rules?")) return;
+      const msg = document.getElementById("polStatusMsg");
+      const res = await apiFetch("/api/policy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reset: true }),
+      });
+      if (res && res.ok) {
+        const data = await res.json();
+        fillPolicyForm(data.policy || {});
+        msg.style.color = "var(--green)";
+        msg.textContent = "Reset to default policy rules.";
+        await loadStatus();
+      }
     });
 
     const es = new EventSource("/api/events");

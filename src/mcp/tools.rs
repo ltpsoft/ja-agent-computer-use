@@ -243,7 +243,7 @@ impl ToolRegistry {
                 | "a11y_click"
                 | "a11y_type"
         );
-        if self.sandbox.dry_run && is_mutating_desktop {
+        if self.sandbox.is_dry_run() && is_mutating_desktop {
             if let (Some(x), Some(y)) = (args.get("x").and_then(|v| v.as_i64()), args.get("y").and_then(|v| v.as_i64())) {
                 self.platform.preview_overlay_action(x as i32, y as i32, name == "computer_click");
             }
@@ -518,7 +518,7 @@ impl ToolRegistry {
             | "computer_batch"
             | "a11y_click"
             | "a11y_type" => {
-                if !self.sandbox.blocked_apps.is_empty() || !self.sandbox.allowed_apps.is_empty() {
+                if self.sandbox.has_app_rules() {
                     self.sandbox
                         .check_app(active_app)
                         .map_err(|e| anyhow::anyhow!("Policy: {}", e))?;
@@ -1189,7 +1189,7 @@ impl ToolHandler for ComputerBatch {
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("'actions' array is required"))?;
         let delay_ms = ctx.args.get("delay_ms").and_then(|v| v.as_u64()).unwrap_or(40);
-        let dry_run = ctx.sandbox.map_or(false, |s| s.dry_run);
+        let dry_run = ctx.sandbox.map_or(false, |s| s.is_dry_run());
         let mut completed = Vec::with_capacity(actions.len());
 
         for (idx, step) in actions.iter().enumerate() {

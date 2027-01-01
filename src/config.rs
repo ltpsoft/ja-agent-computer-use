@@ -153,6 +153,25 @@ pub struct LoggingConfig {
     pub file: Option<String>,
 }
 
+/// Default sensitive desktop applications blocked by the Policy Engine (all major password managers).
+pub fn default_blocked_apps() -> Vec<String> {
+    vec![
+        "1Password".into(),
+        "Keychain Access".into(),
+        "Passwords".into(),
+        "Bitwarden".into(),
+        "Dashlane".into(),
+        "LastPass".into(),
+        "KeePassXC".into(),
+        "KeePass".into(),
+        "Proton Pass".into(),
+        "NordPass".into(),
+        "Keeper".into(),
+        "Enpass".into(),
+        "RoboForm".into(),
+    ]
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -174,11 +193,7 @@ impl Default for Config {
                 allowed_tools: vec![],
                 blocked_tools: vec![],
                 allowed_apps: vec![],
-                blocked_apps: vec![
-                    "1Password".into(),
-                    "Keychain Access".into(),
-                    "Bitwarden".into(),
-                ],
+                blocked_apps: default_blocked_apps(),
             },
             vision: VisionConfig {
                 enabled: false,

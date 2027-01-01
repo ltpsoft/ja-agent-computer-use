@@ -18,7 +18,7 @@ use tracing::{info, warn};
 
 use crate::audit::AuditStore;
 use crate::platform::{Platform, SystemTools};
-use crate::safety::{KillSwitch, Sandbox};
+use crate::safety::{KillSwitch, PolicyRules, Sandbox};
 
 const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 const COOKIE_NAME: &str = "ja_cu_session";
@@ -308,6 +308,53 @@ struct KillSwitchReq {
     reason: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct PolicyUpdateReq {
+    #[serde(default)]
+    reset: bool,
+    #[serde(flatten)]
+    rules: Option<PolicyRules>,
+}
+
+async fn get_policy_handler(State(state): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
+    if !state.is_authorized(&headers) {
+        return unauthorized();
+    }
+    with_security_headers(
+        Json(serde_json::json!({
+            "policy": state.sandbox.snapshot(),
+            "defaults": PolicyRules::defaults(),
+        }))
+        .into_response(),
+    )
+}
+
+async fn update_policy_handler(
+    State(state): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<PolicyUpdateReq>,
+) -> Response {
+    if !state.is_authorized(&headers) || !state.is_valid_origin(&headers) {
+        return unauthorized();
+    }
+    let res = if body.reset {
+        state.sandbox.reset_defaults()
+    } else if let Some(rules) = body.rules {
+        state.sandbox.update_rules(rules)
+    } else {
+        Err("Missing policy rules payload".into())
+    };
+    match res {
+        Ok(updated) => with_security_headers(
+            Json(serde_json::json!({ "ok": true, "policy": updated })).into_response(),
+        ),
+        Err(e) => with_security_headers(
+            (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e })))
+                .into_response(),
+        ),
+    }
+}
+
 async fn kill_switch_handler(
     State(state): State<Arc<DashboardState>>,
     headers: HeaderMap,
@@ -487,6 +534,7 @@ pub fn spawn_dashboard_server(
         .route("/", get(index_handler))
         .route("/api/login", post(login_handler))
         .route("/api/status", get(status_handler))
+        .route("/api/policy", get(get_policy_handler).post(update_policy_handler))
         .route("/api/kill_switch", post(kill_switch_handler))
         .route("/api/audit", get(audit_handler))
         .route("/api/sessions", get(sessions_handler))

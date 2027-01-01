@@ -71,21 +71,99 @@ impl AuditLog {
     }
 }
 
+/// Serializable Policy Engine rules (allowlists/whitelists & blocklists/blacklists).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PolicyRules {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub allowed_paths: Vec<String>,
+    #[serde(default)]
+    pub allowed_network: Vec<String>,
+    #[serde(default)]
+    pub blocked_network: Vec<String>,
+    #[serde(default)]
+    pub allowed_commands: Vec<String>,
+    #[serde(default)]
+    pub blocked_commands: Vec<String>,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub blocked_tools: Vec<String>,
+    #[serde(default)]
+    pub allowed_apps: Vec<String>,
+    #[serde(default)]
+    pub blocked_apps: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl PolicyRules {
+    fn clean_vec(v: Vec<String>) -> Vec<String> {
+        let mut out = Vec::new();
+        for item in v {
+            let trimmed = item.trim().to_string();
+            if !trimmed.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&trimmed)) {
+                out.push(trimmed);
+            }
+        }
+        out
+    }
+
+    pub fn sanitized(self) -> Self {
+        Self {
+            enabled: self.enabled,
+            dry_run: self.dry_run,
+            allowed_paths: Self::clean_vec(self.allowed_paths),
+            allowed_network: Self::clean_vec(self.allowed_network),
+            blocked_network: Self::clean_vec(self.blocked_network),
+            allowed_commands: Self::clean_vec(self.allowed_commands),
+            blocked_commands: Self::clean_vec(self.blocked_commands),
+            allowed_tools: Self::clean_vec(self.allowed_tools),
+            blocked_tools: Self::clean_vec(self.blocked_tools),
+            allowed_apps: Self::clean_vec(self.allowed_apps),
+            blocked_apps: Self::clean_vec(self.blocked_apps),
+        }
+    }
+
+    pub fn defaults() -> Self {
+        let cfg = crate::config::Config::default().sandbox;
+        Self {
+            enabled: cfg.enabled,
+            dry_run: cfg.dry_run,
+            allowed_paths: cfg.allowed_paths,
+            allowed_network: cfg.allowed_network,
+            blocked_network: cfg.blocked_network,
+            allowed_commands: cfg.allowed_commands,
+            blocked_commands: cfg.blocked_commands,
+            allowed_tools: cfg.allowed_tools,
+            blocked_tools: cfg.blocked_tools,
+            allowed_apps: cfg.allowed_apps,
+            blocked_apps: cfg.blocked_apps,
+        }
+    }
+}
+
 /// Sandbox & Policy Engine — enforces allowlists (whitelists) and blocklists (blacklists)
 /// for tools/actions, apps, domains/URLs, commands, and paths, plus dry-run preview mode.
-#[derive(Debug, Clone, serde::Serialize)]
+/// Supports live runtime updates from the local Audit & Replay Dashboard (persisted to `policy.json`).
+#[derive(Debug)]
 pub struct Sandbox {
-    pub enabled: bool,
-    pub dry_run: bool,
-    pub allowed_paths: Vec<String>,
-    pub allowed_network: Vec<String>,
-    pub blocked_network: Vec<String>,
-    pub allowed_commands: Vec<String>,
-    pub blocked_commands: Vec<String>,
-    pub allowed_tools: Vec<String>,
-    pub blocked_tools: Vec<String>,
-    pub allowed_apps: Vec<String>,
-    pub blocked_apps: Vec<String>,
+    rules: std::sync::RwLock<PolicyRules>,
+    policy_path: Option<std::path::PathBuf>,
+}
+
+impl serde::Serialize for Sandbox {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.snapshot().serialize(serializer)
+    }
 }
 
 fn env_csv(var: &str) -> Vec<String> {
@@ -116,7 +194,7 @@ impl Sandbox {
         allowed_network: Vec<String>,
         allowed_commands: Vec<String>,
     ) -> Self {
-        Self {
+        let rules = PolicyRules {
             enabled,
             dry_run: std::env::var("JA_COMPUTER_DRY_RUN")
                 .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes"))
@@ -131,37 +209,109 @@ impl Sandbox {
             allowed_apps: env_csv("JA_COMPUTER_ALLOWED_APPS"),
             blocked_apps: env_csv("JA_COMPUTER_BLOCKED_APPS"),
         }
+        .sanitized();
+        Self {
+            rules: std::sync::RwLock::new(rules),
+            policy_path: None,
+        }
     }
 
     pub fn from_config(cfg: &crate::config::SandboxConfig) -> Self {
-        let mut s = Self::new(
-            cfg.enabled,
-            cfg.allowed_paths.clone(),
-            cfg.allowed_network.clone(),
-            cfg.allowed_commands.clone(),
-        );
-        if cfg.dry_run {
-            s.dry_run = true;
+        let policy_path = crate::audit::default_data_dir().join("policy.json");
+        if let Ok(content) = std::fs::read_to_string(&policy_path) {
+            if let Ok(loaded) = serde_json::from_str::<PolicyRules>(&content) {
+                return Self {
+                    rules: std::sync::RwLock::new(loaded.sanitized()),
+                    policy_path: Some(policy_path),
+                };
+            }
         }
-        s.blocked_network.extend(cfg.blocked_network.clone());
-        s.blocked_commands.extend(cfg.blocked_commands.clone());
-        s.allowed_tools.extend(cfg.allowed_tools.clone());
-        s.blocked_tools.extend(cfg.blocked_tools.clone());
-        s.allowed_apps.extend(cfg.allowed_apps.clone());
-        s.blocked_apps.extend(cfg.blocked_apps.clone());
-        s
+        let mut rules = PolicyRules {
+            enabled: cfg.enabled,
+            dry_run: cfg.dry_run
+                || std::env::var("JA_COMPUTER_DRY_RUN")
+                    .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes"))
+                    .unwrap_or(false),
+            allowed_paths: cfg.allowed_paths.clone(),
+            allowed_network: cfg.allowed_network.clone(),
+            blocked_network: env_csv("JA_COMPUTER_BLOCKED_DOMAINS"),
+            allowed_commands: cfg.allowed_commands.clone(),
+            blocked_commands: cfg.blocked_commands.clone(),
+            allowed_tools: env_csv("JA_COMPUTER_ALLOWED_TOOLS"),
+            blocked_tools: env_csv("JA_COMPUTER_BLOCKED_TOOLS"),
+            allowed_apps: env_csv("JA_COMPUTER_ALLOWED_APPS"),
+            blocked_apps: env_csv("JA_COMPUTER_BLOCKED_APPS"),
+        };
+        rules.blocked_network.extend(cfg.blocked_network.clone());
+        rules.allowed_tools.extend(cfg.allowed_tools.clone());
+        rules.blocked_tools.extend(cfg.blocked_tools.clone());
+        rules.allowed_apps.extend(cfg.allowed_apps.clone());
+        rules.blocked_apps.extend(cfg.blocked_apps.clone());
+        Self {
+            rules: std::sync::RwLock::new(rules.sanitized()),
+            policy_path: Some(policy_path),
+        }
+    }
+
+    pub fn snapshot(&self) -> PolicyRules {
+        self.rules
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| PolicyRules::defaults())
+    }
+
+    pub fn is_dry_run(&self) -> bool {
+        self.rules.read().map(|g| g.dry_run).unwrap_or(false)
+    }
+
+    pub fn has_app_rules(&self) -> bool {
+        self.rules
+            .read()
+            .map(|g| !g.blocked_apps.is_empty() || !g.allowed_apps.is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn update_rules(&self, new_rules: PolicyRules) -> Result<PolicyRules, String> {
+        let clean = new_rules.sanitized();
+        {
+            let mut guard = self
+                .rules
+                .write()
+                .map_err(|_| "Failed to lock policy rules".to_string())?;
+            *guard = clean.clone();
+        }
+        if let Some(ref path) = self.policy_path {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let json = serde_json::to_string_pretty(&clean)
+                .map_err(|e| format!("Failed to serialize policy: {}", e))?;
+            std::fs::write(path, json)
+                .map_err(|e| format!("Failed to persist policy to {}: {}", path.display(), e))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+        Ok(clean)
+    }
+
+    pub fn reset_defaults(&self) -> Result<PolicyRules, String> {
+        self.update_rules(PolicyRules::defaults())
     }
 
     /// Check tool/action against blocklist (takes precedence) and allowlist.
     pub fn check_tool(&self, tool: &str) -> Result<(), String> {
-        if !self.enabled {
+        let r = self.snapshot();
+        if !r.enabled {
             return Ok(());
         }
-        if self.blocked_tools.iter().any(|p| matches_pattern(tool, p)) {
+        if r.blocked_tools.iter().any(|p| matches_pattern(tool, p)) {
             return Err(format!("Tool '{}' is blocked by policy (blocked_tools)", tool));
         }
-        if !self.allowed_tools.is_empty()
-            && !self.allowed_tools.iter().any(|p| matches_pattern(tool, p))
+        if !r.allowed_tools.is_empty()
+            && !r.allowed_tools.iter().any(|p| matches_pattern(tool, p))
         {
             return Err(format!("Tool '{}' is not in allowed_tools policy", tool));
         }
@@ -170,12 +320,12 @@ impl Sandbox {
 
     /// Check active/target desktop application against blocklist and allowlist.
     pub fn check_app(&self, app_name: &str) -> Result<(), String> {
-        if !self.enabled || app_name.trim().is_empty() {
+        let r = self.snapshot();
+        if !r.enabled || app_name.trim().is_empty() {
             return Ok(());
         }
         let lower = app_name.to_lowercase();
-        if self
-            .blocked_apps
+        if r.blocked_apps
             .iter()
             .any(|b| lower.contains(&b.to_lowercase()) || matches_pattern(app_name, b))
         {
@@ -184,8 +334,8 @@ impl Sandbox {
                 app_name
             ));
         }
-        if !self.allowed_apps.is_empty()
-            && !self
+        if !r.allowed_apps.is_empty()
+            && !r
                 .allowed_apps
                 .iter()
                 .any(|a| lower.contains(&a.to_lowercase()) || matches_pattern(app_name, a))
@@ -199,11 +349,12 @@ impl Sandbox {
     }
 
     pub fn check_command(&self, command: &str) -> Result<(), String> {
-        if !self.enabled {
+        let r = self.snapshot();
+        if !r.enabled {
             return Ok(());
         }
         let cmd_lower = command.to_lowercase();
-        if let Some(blocked) = self
+        if let Some(blocked) = r
             .blocked_commands
             .iter()
             .find(|b| cmd_lower.contains(&b.to_lowercase()))
@@ -213,7 +364,7 @@ impl Sandbox {
                 blocked
             ));
         }
-        if self.allowed_commands.is_empty() {
+        if r.allowed_commands.is_empty() {
             return Ok(());
         }
         // Prevent shell-chaining bypasses when an explicit command allowlist is enforced
@@ -227,8 +378,7 @@ impl Sandbox {
             }
         }
         let cmd_name = command.split_whitespace().next().unwrap_or("");
-        if self
-            .allowed_commands
+        if r.allowed_commands
             .iter()
             .any(|a| cmd_name == a || command.starts_with(a))
         {
@@ -238,7 +388,8 @@ impl Sandbox {
     }
 
     pub fn check_url(&self, url: &str) -> Result<(), String> {
-        if !self.enabled {
+        let r = self.snapshot();
+        if !r.enabled {
             return Ok(());
         }
         let lower = url.trim().to_lowercase();
@@ -264,10 +415,11 @@ impl Sandbox {
     }
 
     pub fn check_network(&self, host: &str) -> Result<(), String> {
-        if !self.enabled || host.is_empty() {
+        let r = self.snapshot();
+        if !r.enabled || host.is_empty() {
             return Ok(());
         }
-        if self.blocked_network.iter().any(|pattern| {
+        if r.blocked_network.iter().any(|pattern| {
             if let Some(suffix) = pattern.strip_prefix("*.") {
                 host == suffix || host.ends_with(&format!(".{}", suffix))
             } else {
@@ -276,10 +428,10 @@ impl Sandbox {
         }) {
             return Err(format!("Host '{}' is blocked by policy (blocked_network)", host));
         }
-        if self.allowed_network.is_empty() {
+        if r.allowed_network.is_empty() {
             return Ok(());
         }
-        if self.allowed_network.iter().any(|pattern| {
+        if r.allowed_network.iter().any(|pattern| {
             if let Some(suffix) = pattern.strip_prefix("*.") {
                 host == suffix || host.ends_with(&format!(".{}", suffix))
             } else {
@@ -292,11 +444,12 @@ impl Sandbox {
     }
 
     pub fn check_path(&self, path: &str) -> Result<(), String> {
-        if !self.enabled || self.allowed_paths.is_empty() {
+        let r = self.snapshot();
+        if !r.enabled || r.allowed_paths.is_empty() {
             return Ok(());
         }
         let canonical = std::path::Path::new(path);
-        if self.allowed_paths.iter().any(|p| canonical.starts_with(p)) {
+        if r.allowed_paths.iter().any(|p| canonical.starts_with(p)) {
             return Ok(());
         }
         Err(format!("Path '{}' is not in the allowed paths list", path))
