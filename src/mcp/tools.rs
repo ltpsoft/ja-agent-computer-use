@@ -168,13 +168,64 @@ impl ToolRegistry {
 
         let severity = classify_severity(name, &args);
 
+        let active_app = self.platform.active_app_name().await.unwrap_or_default();
+
         // Emergency kill switch check (allow read-only meta/safety tools so user can inspect or reset)
         if !matches!(name, "health_get" | "audit_recent" | "audit_summary" | "system_permissions" | "safety_kill_switch" | "safety_policy") {
-            self.kill_switch.check().map_err(|e| anyhow::anyhow!("{}", e))?;
+            if let Err(e) = self.kill_switch.check() {
+                if let Some(ref store) = self.audit_store {
+                    let args_s = serde_json::to_string(&args).unwrap_or_default();
+                    let tok_in = crate::audit::estimate_text_tokens(name) + crate::audit::estimate_text_tokens(&args_s);
+                    store.record(
+                        &self.session_id,
+                        &self.client_name,
+                        name,
+                        &args,
+                        "",
+                        &serde_json::json!({ "blocked_by": "kill_switch" }),
+                        "blocked",
+                        Some(&e),
+                        0,
+                        0,
+                        tok_in,
+                        0,
+                        &active_app,
+                        "",
+                        None,
+                        None,
+                    );
+                }
+                return Err(anyhow::anyhow!("{}", e));
+            }
         }
 
         // Policy Engine / Sandbox checks (tool allowlist/blocklist, command, URL, active app)
-        self.check_sandbox(name, &args).await?;
+        if let Err(e) = self.check_sandbox(name, &args, &active_app).await {
+            if let Some(ref store) = self.audit_store {
+                let msg = e.to_string();
+                let args_s = serde_json::to_string(&args).unwrap_or_default();
+                let tok_in = crate::audit::estimate_text_tokens(name) + crate::audit::estimate_text_tokens(&args_s);
+                store.record(
+                    &self.session_id,
+                    &self.client_name,
+                    name,
+                    &args,
+                    "",
+                    &serde_json::json!({ "blocked_by": "policy" }),
+                    "blocked",
+                    Some(&msg),
+                    0,
+                    0,
+                    tok_in,
+                    0,
+                    &active_app,
+                    "",
+                    None,
+                    None,
+                );
+            }
+            return Err(e);
+        }
 
         // Confirmation gate
         if !self.confirmation_gate.confirm(name, &args, &severity).await {
@@ -410,7 +461,7 @@ impl ToolRegistry {
                     llm_turn_ms,
                     tokens_in,
                     tokens_out,
-                    "",
+                    &active_app,
                     "",
                     before_jpeg.as_deref().map(|b| (b, "jpg")),
                     after_frame_owned.as_ref().map(|(b, ext)| (b.as_slice(), *ext)),
@@ -421,7 +472,7 @@ impl ToolRegistry {
         result
     }
 
-    async fn check_sandbox(&self, name: &str, args: &Value) -> anyhow::Result<()> {
+    async fn check_sandbox(&self, name: &str, args: &Value, active_app: &str) -> anyhow::Result<()> {
         // 1. Tool/action allowlist & blocklist (always allow read-only safety inspection)
         if !matches!(name, "health_get" | "safety_policy" | "safety_kill_switch" | "system_permissions") {
             self.sandbox
@@ -463,11 +514,9 @@ impl ToolRegistry {
             | "a11y_click"
             | "a11y_type" => {
                 if !self.sandbox.blocked_apps.is_empty() || !self.sandbox.allowed_apps.is_empty() {
-                    if let Ok(app) = self.platform.active_app_name().await {
-                        self.sandbox
-                            .check_app(&app)
-                            .map_err(|e| anyhow::anyhow!("Policy: {}", e))?;
-                    }
+                    self.sandbox
+                        .check_app(active_app)
+                        .map_err(|e| anyhow::anyhow!("Policy: {}", e))?;
                 }
             }
             _ => {}

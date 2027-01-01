@@ -139,6 +139,7 @@
     }
     .status.ok { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; }
     .status.error { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    .status.blocked { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
 
     .event-body {
       display: none;
@@ -276,6 +277,7 @@
       </div>
       <div class="controls">
         <div class="pill"><span id="permDot" class="dot"></span><span id="permText">Checking OS…</span></div>
+        <div class="pill" id="policyPill" title="Active Policy Engine rules">Policy: active</div>
         <button id="refreshBtn" title="Refresh status and audit history">&#8635; Refresh</button>
         <button id="replayOpenBtn" class="primary">&#9654; Replay Session</button>
         <button id="killBtn">Emergency Halt</button>
@@ -318,6 +320,7 @@
       <select id="statusFilter">
         <option value="">All statuses</option>
         <option value="ok">OK</option>
+        <option value="blocked">Blocked</option>
         <option value="error">Error</option>
       </select>
     </section>
@@ -349,6 +352,7 @@
             <option value="2">2&times;</option>
             <option value="4">4&times;</option>
           </select>
+          <button id="replayExportBtn" title="Download this session as JSON">Export Session</button>
           <button id="replayCloseBtn" title="Close (Esc)">Close</button>
         </div>
       </div>
@@ -488,6 +492,14 @@
         const ok = Boolean(s.permissions && s.permissions.accessibility && s.permissions.screen_recording);
         document.getElementById("permDot").classList.toggle("ok", ok);
         document.getElementById("permText").textContent = `${s.os || "os"} · ${ok ? "Permissions OK" : "Check Permissions"}`;
+        const pol = s.policy || {};
+        const polEl = document.getElementById("policyPill");
+        if (polEl) {
+          const rules = (pol.blocked_apps?.length || 0) + (pol.blocked_tools?.length || 0) + (pol.blocked_network?.length || 0) + (pol.blocked_commands?.length || 0);
+          polEl.textContent = pol.dry_run ? "DRY RUN" : `Policy: ${rules} rules`;
+          polEl.style.borderColor = pol.dry_run ? "#f59e0b" : "";
+          polEl.title = `blocked_apps: ${(pol.blocked_apps || []).join(", ") || "none"}\nblocked_tools: ${(pol.blocked_tools || []).join(", ") || "none"}\nblocked_network: ${(pol.blocked_network || []).join(", ") || "none"}`;
+        }
         killTripped = Boolean(s.kill_switch_tripped);
         const btn = document.getElementById("killBtn");
         btn.textContent = killTripped ? "Resume Agent (Halted)" : "Emergency Halt";
@@ -870,6 +882,16 @@
     }
 
     document.getElementById("replayOpenBtn").addEventListener("click", () => openReplay());
+    document.getElementById("replayExportBtn").addEventListener("click", () => {
+      const sid = document.getElementById("replaySessionSelect").value || "session";
+      const blob = new Blob([JSON.stringify({ session_id: sid, events: replayState.rawEvents }, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ja-computer-use-${sid}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
     document.getElementById("replayCloseBtn").addEventListener("click", closeReplay);
     document.getElementById("replayModal").addEventListener("click", (e) => { if (e.target.id === "replayModal") closeReplay(); });
     document.getElementById("replaySessionSelect").addEventListener("change", (e) => { if (e.target.value) loadReplaySession(e.target.value); });

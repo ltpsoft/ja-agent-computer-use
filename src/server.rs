@@ -145,6 +145,7 @@ pub async fn run_server(config: &Config) -> Result<()> {
                         dashboard_port,
                         store,
                         kill_switch,
+                        tool_registry.sandbox.clone(),
                         tool_registry.platform.clone(),
                         auth_token,
                     );

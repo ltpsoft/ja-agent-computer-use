@@ -18,7 +18,7 @@ use tracing::{info, warn};
 
 use crate::audit::AuditStore;
 use crate::platform::{Platform, SystemTools};
-use crate::safety::KillSwitch;
+use crate::safety::{KillSwitch, Sandbox};
 
 const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 const COOKIE_NAME: &str = "ja_cu_session";
@@ -75,6 +75,7 @@ const LOGIN_HTML: &str = r#"<!doctype html>
 struct DashboardState {
     audit: Arc<AuditStore>,
     kill_switch: Arc<KillSwitch>,
+    sandbox: Arc<Sandbox>,
     platform: Arc<Platform>,
     auth_token: String,
     sessions: Mutex<HashSet<String>>,
@@ -232,6 +233,7 @@ async fn status_handler(State(state): State<Arc<DashboardState>>, headers: Heade
             "kill_switch_reason": state.kill_switch.reason(),
             "permissions": perms,
             "save_screenshots": state.audit.save_screenshots,
+            "policy": &*state.sandbox,
         }))
         .into_response(),
     )
@@ -401,12 +403,14 @@ pub fn spawn_dashboard_server(
     port: u16,
     audit: Arc<AuditStore>,
     kill_switch: Arc<KillSwitch>,
+    sandbox: Arc<Sandbox>,
     platform: Arc<Platform>,
     auth_token: String,
 ) {
     let state = Arc::new(DashboardState {
         audit,
         kill_switch,
+        sandbox,
         platform,
         auth_token,
         sessions: Mutex::new(HashSet::new()),
