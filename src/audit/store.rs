@@ -822,23 +822,23 @@ impl AuditStore {
         Some((tripped, reason))
     }
 
-    pub fn add_dashboard_session(&self, sid: &str) {
+    pub fn add_dashboard_session(&self, sid: &str, token_fp: &str) {
         if let Ok(conn) = self.conn.lock() {
             let key = format!("dash_sid:{}", sid);
             let ts = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
-                .unwrap_or(0)
-                .to_string();
+                .unwrap_or(0);
+            let val = format!("{}:{}", ts, token_fp);
             let _ = conn.execute(
                 "INSERT INTO shared_state(key, val) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET val = excluded.val",
-                params![key, ts],
+                params![key, val],
             );
         }
     }
 
-    pub fn has_dashboard_session(&self, sid: &str) -> bool {
+    pub fn has_dashboard_session(&self, sid: &str, expected_token_fp: &str) -> bool {
         let Ok(conn) = self.conn.lock() else {
             return false;
         };
@@ -850,7 +850,14 @@ impl AuditStore {
         ) else {
             return false;
         };
-        let created: u64 = val.parse().unwrap_or(0);
+        let Some((ts_str, stored_fp)) = val.split_once(':') else {
+            return false;
+        };
+        // Rotating auth.token immediately invalidates all prior persisted cookies
+        if stored_fp != expected_token_fp {
+            return false;
+        }
+        let created: u64 = ts_str.parse().unwrap_or(0);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())

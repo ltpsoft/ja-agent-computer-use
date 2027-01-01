@@ -216,6 +216,16 @@ impl Sandbox {
         if self.allowed_commands.is_empty() {
             return Ok(());
         }
+        // Prevent shell-chaining bypasses when an explicit command allowlist is enforced
+        const FORBIDDEN_SHELL_TOKENS: &[&str] = &[";", "&&", "||", "|", "`", "$(", "\n", "\r", ">", "<"];
+        for tok in FORBIDDEN_SHELL_TOKENS {
+            if command.contains(tok) {
+                return Err(format!(
+                    "Command contains forbidden shell metacharacter '{}' while allowed_commands policy is active",
+                    tok
+                ));
+            }
+        }
         let cmd_name = command.split_whitespace().next().unwrap_or("");
         if self
             .allowed_commands
@@ -232,10 +242,8 @@ impl Sandbox {
             return Ok(());
         }
         let lower = url.trim().to_lowercase();
-        for forbidden in ["file://", "chrome://", "javascript:", "data:", "about:"] {
-            if lower.starts_with(forbidden) {
-                return Err(format!("URL scheme '{}' is blocked by policy", forbidden));
-            }
+        if !lower.starts_with("http://") && !lower.starts_with("https://") {
+            return Err("Only http:// and https:// URL schemes are allowed by policy".into());
         }
         // Extract host from http(s)://host[:port]/...
         let rest = lower
@@ -245,6 +253,9 @@ impl Sandbox {
         let host = rest
             .split('/')
             .next()
+            .unwrap_or("")
+            .split('@')
+            .last()
             .unwrap_or("")
             .split(':')
             .next()

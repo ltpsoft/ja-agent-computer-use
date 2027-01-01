@@ -128,6 +128,10 @@ pub trait SystemTools: Send + Sync {
     async fn active_app_name(&self) -> Result<String> {
         Ok(String::new())
     }
+    /// Return true if the currently focused UI element is a password / secure text input.
+    async fn is_focused_element_sensitive(&self) -> bool {
+        false
+    }
     /// Optional status HUD message on the desktop overlay (no-op on platforms without overlay).
     fn set_overlay_status(&self, _text: Option<&str>) {}
     /// Optional dry-run cursor preview on the desktop overlay (no-op on platforms without overlay).
@@ -502,6 +506,17 @@ impl SystemTools for Platform {
             Self::Windows(b) => b.active_app_name().await,
             #[cfg(target_os = "linux")]
             Self::Linux(b) => b.active_app_name().await,
+        }
+    }
+
+    async fn is_focused_element_sensitive(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::MacOS(b) => b.is_focused_element_sensitive().await,
+            #[cfg(target_os = "windows")]
+            Self::Windows(b) => b.is_focused_element_sensitive().await,
+            #[cfg(target_os = "linux")]
+            Self::Linux(b) => b.is_focused_element_sensitive().await,
         }
     }
 

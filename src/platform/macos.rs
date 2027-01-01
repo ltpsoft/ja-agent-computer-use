@@ -1501,6 +1501,25 @@ impl SystemTools for MacOSBackend {
         Ok(name)
     }
 
+    async fn is_focused_element_sensitive(&self) -> bool {
+        unsafe {
+            if !AXIsProcessTrusted() {
+                return false;
+            }
+            let Some(sys) = CfOwned::from_create(AXUIElementCreateSystemWide()) else {
+                return false;
+            };
+            let Some(el) = ax_copy_attr(sys.as_ptr(), "AXFocusedUIElement") else {
+                return false;
+            };
+            let role = ax_attr_string(el.as_ptr(), "AXRole").unwrap_or_default();
+            let title = ax_attr_string(el.as_ptr(), "AXTitle").unwrap_or_default();
+            let desc = ax_attr_string(el.as_ptr(), "AXDescription").unwrap_or_default();
+            let label = if !title.is_empty() { title } else { desc };
+            crate::audit::is_sensitive_field(&role, &label)
+        }
+    }
+
     fn set_overlay_status(&self, text: Option<&str>) {
         self.overlay.set_status(text);
     }

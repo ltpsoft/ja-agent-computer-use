@@ -123,8 +123,10 @@ pub async fn run_server(config: &Config) -> Result<()> {
         session_id,
     );
 
+    let data_dir = default_data_dir();
+    let sse_auth_token = ensure_auth_token(&data_dir).unwrap_or_default();
+
     if config.audit.enabled {
-        let data_dir = default_data_dir();
         let dashboard_port = std::env::var("JA_COMPUTER_DASHBOARD_PORT")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -164,9 +166,9 @@ pub async fn run_server(config: &Config) -> Result<()> {
             server.run().await?;
         }
         crate::config::TransportConfig::Sse { port } => {
-            info!("Starting MCP server on SSE port {}", port);
+            info!("Starting MCP server on SSE loopback port {}", port);
             let server = McpServer::new(tool_registry);
-            sse::run_sse(server, *port).await?;
+            sse::run_sse(server, *port, sse_auth_token).await?;
         }
     }
 

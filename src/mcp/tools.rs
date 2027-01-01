@@ -274,7 +274,8 @@ impl ToolRegistry {
                 | "a11y_click"
                 | "a11y_type"
         );
-        // Detect sensitive password/secure fields on a11y_type so we redact typed text AND skip screenshots
+        // Detect sensitive password/secure fields on a11y_type AND computer_type
+        // so we mask typed text AND skip screenshots
         let mut is_password_action = false;
         let mut audit_args = args.clone();
         if name == "a11y_type" {
@@ -282,12 +283,16 @@ impl ToolRegistry {
                 if let Ok(info) = self.platform.get_element_info(ref_id).await {
                     if crate::audit::is_sensitive_field(&info.role, &info.label) {
                         is_password_action = true;
-                        if let Some(obj) = audit_args.as_object_mut() {
-                            if let Some(raw_text) = obj.get("text").and_then(|v| v.as_str()).map(String::from) {
-                                obj.insert("text".into(), serde_json::json!(crate::audit::mask_secret(&raw_text)));
-                            }
-                        }
                     }
+                }
+            }
+        } else if name == "computer_type" && self.platform.is_focused_element_sensitive().await {
+            is_password_action = true;
+        }
+        if is_password_action {
+            if let Some(obj) = audit_args.as_object_mut() {
+                if let Some(raw_text) = obj.get("text").and_then(|v| v.as_str()).map(String::from) {
+                    obj.insert("text".into(), serde_json::json!(crate::audit::mask_secret(&raw_text)));
                 }
             }
         }

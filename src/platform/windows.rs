@@ -686,8 +686,16 @@ impl SystemTools for WindowsBackend {
     }
 
     async fn clipboard_set(&self, text: &str) -> Result<()> {
-        let escaped = text.replace('\'', "''");
-        Self::ps(&format!("Set-Clipboard -Value '{}'", escaped)).await?;
+        let mut child = tokio::process::Command::new("clip.exe")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .context("Failed to spawn clip.exe")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            stdin.write_all(text.as_bytes()).await?;
+        }
+        child.wait().await?;
         Ok(())
     }
 

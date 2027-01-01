@@ -77,13 +77,57 @@ struct DashboardState {
     kill_switch: Arc<KillSwitch>,
     sandbox: Arc<Sandbox>,
     platform: Arc<Platform>,
+    port: u16,
     auth_token: String,
+    token_fp: String,
     sessions: Mutex<HashSet<String>>,
     failed_logins: Mutex<Vec<Instant>>,
 }
 
+/// Deterministic non-secret fingerprint of the active auth token (used to bind persisted
+/// SQLite session cookies so rotating `auth.token` immediately revokes old cookies).
+fn token_fingerprint(token: &str) -> String {
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    for &b in token.as_bytes() {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x100000001b3);
+        h2 = h2.wrapping_mul(0x100000001b3) ^ (b as u64);
+    }
+    format!("{:016x}{:016x}", h1, h2)
+}
+
 impl DashboardState {
+    /// Guard against DNS rebinding: Host must be loopback on this port.
+    fn is_valid_host(&self, headers: &HeaderMap) -> bool {
+        let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+            return false;
+        };
+        let allowed_1 = format!("127.0.0.1:{}", self.port);
+        let allowed_2 = format!("localhost:{}", self.port);
+        let allowed_3 = format!("[::1]:{}", self.port);
+        host.eq_ignore_ascii_case(&allowed_1)
+            || host.eq_ignore_ascii_case(&allowed_2)
+            || host.eq_ignore_ascii_case(&allowed_3)
+    }
+
+    /// Guard against cross-site POST (CSRF): if Origin header is present, it must match loopback.
+    fn is_valid_origin(&self, headers: &HeaderMap) -> bool {
+        let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+            return true; // Non-browser clients (curl) omit Origin
+        };
+        let allowed_1 = format!("http://127.0.0.1:{}", self.port);
+        let allowed_2 = format!("http://localhost:{}", self.port);
+        let allowed_3 = format!("http://[::1]:{}", self.port);
+        origin.eq_ignore_ascii_case(&allowed_1)
+            || origin.eq_ignore_ascii_case(&allowed_2)
+            || origin.eq_ignore_ascii_case(&allowed_3)
+    }
+
     fn is_authorized(&self, headers: &HeaderMap) -> bool {
+        if !self.is_valid_host(headers) {
+            return false;
+        }
         // 1. Check Authorization: Bearer <token>
         if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
             if let Some(tok) = auth.strip_prefix("Bearer ") {
@@ -103,7 +147,7 @@ impl DashboardState {
                                 return true;
                             }
                         }
-                        if self.audit.has_dashboard_session(sid) {
+                        if self.audit.has_dashboard_session(sid, &self.token_fp) {
                             if let Ok(mut guard) = self.sessions.lock() {
                                 guard.insert(sid.to_string());
                             }
@@ -116,17 +160,19 @@ impl DashboardState {
         false
     }
 
-    fn record_failed_login(&self) -> bool {
+    fn is_login_rate_limited(&self) -> bool {
         let Ok(mut guard) = self.failed_logins.lock() else {
             return false;
         };
         let now = Instant::now();
         guard.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
-        if guard.len() >= 10 {
-            return true; // rate limited
+        guard.len() >= 10
+    }
+
+    fn record_failed_login(&self) {
+        if let Ok(mut guard) = self.failed_logins.lock() {
+            guard.push(Instant::now());
         }
-        guard.push(now);
-        false
     }
 
     fn create_session_cookie(&self) -> String {
@@ -136,7 +182,7 @@ impl DashboardState {
         if let Ok(mut guard) = self.sessions.lock() {
             guard.insert(sid.clone());
         }
-        self.audit.add_dashboard_session(&sid);
+        self.audit.add_dashboard_session(&sid, &self.token_fp);
         sid
     }
 }
@@ -182,6 +228,9 @@ fn unauthorized() -> Response {
 }
 
 async fn index_handler(State(state): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
+    if !state.is_valid_host(&headers) {
+        return with_security_headers((StatusCode::FORBIDDEN, "Forbidden host").into_response());
+    }
     if state.is_authorized(&headers) {
         with_security_headers(Html(DASHBOARD_HTML).into_response())
     } else {
@@ -196,21 +245,14 @@ struct LoginReq {
 
 async fn login_handler(
     State(state): State<Arc<DashboardState>>,
+    headers: HeaderMap,
     Json(body): Json<LoginReq>,
 ) -> Response {
-    if ct_eq(body.token.trim().as_bytes(), state.auth_token.as_bytes()) {
-        let sid = state.create_session_cookie();
-        let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
-        let cookie = format!(
-            "{}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400",
-            COOKIE_NAME, sid
-        );
-        if let Ok(val) = HeaderValue::from_str(&cookie) {
-            resp.headers_mut().insert(header::SET_COOKIE, val);
-        }
-        return with_security_headers(resp);
+    if !state.is_valid_host(&headers) || !state.is_valid_origin(&headers) {
+        return with_security_headers((StatusCode::FORBIDDEN, "Forbidden host or origin").into_response());
     }
-    if state.record_failed_login() {
+    // Check rate limit BEFORE evaluating the token
+    if state.is_login_rate_limited() {
         return with_security_headers(
             (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -219,6 +261,19 @@ async fn login_handler(
                 .into_response(),
         );
     }
+    if ct_eq(body.token.trim().as_bytes(), state.auth_token.as_bytes()) {
+        let sid = state.create_session_cookie();
+        let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
+        let cookie = format!(
+            "{}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800",
+            COOKIE_NAME, sid
+        );
+        if let Ok(val) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().insert(header::SET_COOKIE, val);
+        }
+        return with_security_headers(resp);
+    }
+    state.record_failed_login();
     with_security_headers(
         (
             StatusCode::UNAUTHORIZED,
@@ -258,7 +313,7 @@ async fn kill_switch_handler(
     headers: HeaderMap,
     Json(body): Json<KillSwitchReq>,
 ) -> Response {
-    if !state.is_authorized(&headers) {
+    if !state.is_authorized(&headers) || !state.is_valid_origin(&headers) {
         return unauthorized();
     }
     if body.tripped {
@@ -347,7 +402,7 @@ async fn export_handler(State(state): State<Arc<DashboardState>>, headers: Heade
 }
 
 async fn clear_handler(State(state): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
-    if !state.is_authorized(&headers) {
+    if !state.is_authorized(&headers) || !state.is_valid_origin(&headers) {
         return unauthorized();
     }
     state.audit.clear();
@@ -415,12 +470,15 @@ pub fn spawn_dashboard_server(
     platform: Arc<Platform>,
     auth_token: String,
 ) {
+    let token_fp = token_fingerprint(&auth_token);
     let state = Arc::new(DashboardState {
         audit,
         kill_switch,
         sandbox,
         platform,
+        port,
         auth_token,
+        token_fp,
         sessions: Mutex::new(HashSet::new()),
         failed_logins: Mutex::new(Vec::new()),
     });
