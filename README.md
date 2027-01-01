@@ -2,6 +2,19 @@
 
 Cross-platform, native desktop control MCP server for AI coding agents (**Antigravity**, **Claude Code**, **OpenCode**, **Cursor**, **Codex**, and any MCP client) — sibling to [`ja-agent-browser-use`](https://github.com/ltpsoft/ja-agent-browser-use).
 
+## Demo Videos & Screenshots
+
+- **Full Walkthrough (16:9):** https://youtu.be/q3ZOuvZtxqg
+- **Quick Overview Short (9:16):** https://youtu.be/5v9IVbRCfLc
+
+| Live Audit & Visual Replay Dashboard (`127.0.0.1:18766`) | Live Policy Engine (Whitelist & Blacklist) |
+| --- | --- |
+| ![Audit and Replay Dashboard](docs/screenshots/dashboard.png) | ![Live Policy Engine Editor](docs/screenshots/policy_modal.png) |
+
+| Visible OpenCode Agent Cursor & Top HUD | Set-of-Marks Vision Annotation (`annotate: true`) |
+| --- | --- |
+| ![Live OpenCode Cursor and HUD](docs/screenshots/live_cursor_hud.png) | ![Set of Marks Screenshot](docs/screenshots/som_desktop.png) |
+
 ## Supported Platforms
 
 | Platform | Native Stack | Status |
