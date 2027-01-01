@@ -1,0 +1,862 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>JA Agent Computer Control — Audit &amp; Replay Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b0b12;
+      --panel: #141421;
+      --panel-2: #1b1b2c;
+      --border: rgba(139, 92, 246, 0.22);
+      --text: #f3f0ff;
+      --muted: #94a3b8;
+      --purple: #7c3aed;
+      --purple-light: #a78bfa;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1220px; margin: 0 auto; padding: 24px 20px 60px; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 22px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 38px; height: 38px; border-radius: 10px;
+      background: linear-gradient(135deg, #7c3aed, #4f46e5);
+      display: grid; place-items: center; font-weight: 800; font-size: 15px;
+      box-shadow: 0 4px 16px rgba(124, 58, 237, 0.45);
+    }
+    h1 { font-size: 19px; font-weight: 700; }
+    .subtitle { font-size: 12px; color: var(--muted); }
+    .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 12px; border-radius: 999px;
+      background: var(--panel); border: 1px solid var(--border);
+      font-size: 12px; font-weight: 600;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    button {
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      padding: 7px 13px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--purple-light); }
+    button.primary { background: linear-gradient(135deg, #7c3aed, #4f46e5); border-color: transparent; }
+    button.warn { background: #b45309; border-color: transparent; }
+    button.danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .stat-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    .stat-val { font-size: 24px; font-weight: 700; margin-top: 4px; color: var(--text); }
+
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+    input, select {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    input { flex: 1; min-width: 220px; }
+
+    .list { display: flex; flex-direction: column; gap: 8px; }
+    .event {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .event.error { border-color: rgba(239, 68, 68, 0.45); }
+    .event-head {
+      display: grid;
+      grid-template-columns: 86px 104px 168px 1fr 82px 72px;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 14px;
+      cursor: pointer;
+    }
+    .event-head:hover { background: rgba(139, 92, 246, 0.06); }
+    .ts { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; color: var(--muted); }
+    .client-badge {
+      display: inline-block;
+      font-size: 11px; font-weight: 600;
+      padding: 2px 8px; border-radius: 999px;
+      color: #fff;
+      width: fit-content; max-width: 104px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .tool-badge {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px; font-weight: 600;
+      padding: 2px 8px; border-radius: 6px;
+      background: rgba(124, 58, 237, 0.22); color: #ddd6fe;
+      width: fit-content;
+    }
+    .target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+    .target small { color: var(--muted); margin-left: 6px; }
+    .dur { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; color: var(--muted); text-align: right; }
+    .status {
+      text-align: center; font-size: 11px; font-weight: 700; text-transform: uppercase;
+      padding: 2px 8px; border-radius: 999px;
+    }
+    .status.ok { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; }
+    .status.error { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+
+    .event-body {
+      display: none;
+      padding: 12px 14px 14px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+      background: #10101a;
+      font-size: 12px;
+    }
+    .event.open .event-body { display: block; }
+    .kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    pre {
+      background: #090910;
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 8px;
+      padding: 10px;
+      overflow-x: auto;
+      max-height: 220px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 11.5px;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .section-lbl { font-size: 11px; color: var(--purple-light); font-weight: 600; margin-bottom: 4px; text-transform: uppercase; }
+    .shot { margin-top: 10px; max-width: 100%; max-height: 360px; border-radius: 8px; border: 1px solid var(--border); }
+    .empty { text-align: center; color: var(--muted); padding: 48px 16px; background: var(--panel); border-radius: 12px; border: 1px dashed var(--border); }
+
+    /* Session Replay Modal */
+    .replay-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      background: rgba(5, 5, 12, 0.86);
+      backdrop-filter: blur(8px);
+      padding: 20px;
+      align-items: center;
+      justify-content: center;
+    }
+    .replay-backdrop.open { display: flex; }
+    .replay-modal {
+      width: 100%;
+      max-width: 1280px;
+      height: min(88vh, 840px);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.65);
+    }
+    .replay-head {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--panel-2);
+    }
+    .replay-head-left, .replay-head-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .replay-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 340px; }
+    .replay-stage-col { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); background: #08080f; }
+    .replay-viewport-wrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 14px; position: relative; overflow: hidden; }
+    .replay-frame-box {
+      position: relative; display: inline-block; line-height: 0; max-width: 100%; max-height: 100%;
+      border-radius: 10px; overflow: hidden; border: 1px solid rgba(139, 92, 246, 0.45);
+      box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.25), 0 12px 32px rgba(0, 0, 0, 0.5);
+    }
+    .replay-frame-box img { display: block; max-width: 100%; max-height: calc(88vh - 230px); width: auto; height: auto; object-fit: contain; }
+    .replay-no-frame { color: var(--muted); text-align: center; padding: 40px 24px; border: 1px dashed var(--border); border-radius: 12px; max-width: 440px; }
+    .replay-highlight { position: absolute; pointer-events: none; border: 2px solid #a78bfa; background: rgba(139, 92, 246, 0.18); border-radius: 4px; z-index: 8; display: none; }
+    .replay-highlight.show { display: block; }
+    .replay-cursor {
+      position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0;
+      display: flex; align-items: flex-start; gap: 4px;
+      transition: left 280ms cubic-bezier(0.22, 1, 0.36, 1), top 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+      z-index: 10;
+    }
+    .replay-cursor.show { opacity: 1; }
+    .replay-cursor.instant { transition: opacity 160ms ease; }
+    .replay-cursor-tag {
+      margin-top: 12px; margin-left: -4px;
+      background: linear-gradient(135deg, #7c3aed, #4f46e5);
+      color: #fff; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+      white-space: nowrap; line-height: 1.3; box-shadow: 0 2px 8px rgba(79, 70, 229, 0.55);
+    }
+    .replay-ripple {
+      position: absolute; width: 34px; height: 34px; margin-left: -17px; margin-top: -17px;
+      border-radius: 50%; border: 2.5px solid #a78bfa; background: rgba(139, 92, 246, 0.28);
+      pointer-events: none; animation: replayRipple 650ms ease-out forwards; z-index: 9;
+    }
+    .replay-click-ring {
+      position: absolute; width: 26px; height: 26px; margin-left: -13px; margin-top: -13px;
+      border-radius: 50%; border: 2.5px solid #f59e0b; background: rgba(245, 158, 11, 0.18);
+      box-shadow: 0 0 12px rgba(245, 158, 11, 0.65); pointer-events: none; display: none; z-index: 9;
+    }
+    .replay-click-ring.show { display: block; }
+    .replay-action-hud {
+      position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); max-width: 88%;
+      padding: 7px 14px; border-radius: 999px; background: rgba(12, 12, 22, 0.92);
+      border: 1px solid rgba(167, 139, 250, 0.55); color: #f5f3ff; font-size: 12.5px; font-weight: 600;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55); pointer-events: none; display: none; z-index: 12;
+    }
+    .replay-action-hud.show { display: block; }
+    .replay-action-hud kbd {
+      background: rgba(124, 58, 237, 0.35); border: 1px solid rgba(167, 139, 250, 0.6);
+      border-radius: 5px; padding: 1px 6px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11.5px; margin: 0 2px;
+    }
+    @keyframes replayRipple { 0% { transform: scale(0.25); opacity: 1; } 100% { transform: scale(1.75); opacity: 0; } }
+    .replay-controls { padding: 12px 16px; border-top: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; gap: 8px; }
+    .replay-caption { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
+    .replay-caption-main { display: flex; align-items: center; gap: 8px; overflow: hidden; }
+    .replay-caption-url { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .phase-badge { font-size: 10px; font-weight: 700; text-transform: uppercase; padding: 2px 6px; border-radius: 4px; background: rgba(16, 185, 129, 0.16); color: #6ee7b7; }
+    .phase-badge.action { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+    .replay-scrubber-row { display: flex; align-items: center; gap: 10px; }
+    .replay-scrubber-row input[type="range"] { flex: 1; min-width: 0; padding: 0; accent-color: #7c3aed; cursor: pointer; }
+    .replay-steps { overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 6px; background: #10101a; }
+    .replay-step { padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.06); background: var(--panel); cursor: pointer; font-size: 12px; }
+    .replay-step:hover { border-color: rgba(167, 139, 250, 0.45); }
+    .replay-step.active { border-color: var(--purple-light); background: rgba(124, 58, 237, 0.22); }
+    .replay-step-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
+    .replay-step-sub { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    @media (max-width: 900px) { .replay-body { grid-template-columns: 1fr; grid-template-rows: 1fr 200px; } .replay-stage-col { border-right: none; border-bottom: 1px solid var(--border); } }
+    @media (max-width: 760px) { .event-head { grid-template-columns: 75px 120px 1fr 64px; } .client-badge, .dur { display: none; } .kv-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="logo">CU</div>
+        <div>
+          <h1>JA Agent Computer Control — Audit &amp; Replay</h1>
+          <div class="subtitle">Authenticated multi-IDE native desktop activity, visual replay &amp; hardware kill switch</div>
+        </div>
+      </div>
+      <div class="controls">
+        <div class="pill"><span id="permDot" class="dot"></span><span id="permText">Checking OS…</span></div>
+        <button id="replayOpenBtn" class="primary">&#9654; Replay Session</button>
+        <button id="killBtn">Emergency Halt</button>
+        <button id="exportBtn">Export JSON</button>
+        <button id="clearBtn" class="danger">Clear History</button>
+      </div>
+    </header>
+
+    <section class="stats">
+      <div class="stat-card"><div class="stat-label">Total Invocations</div><div class="stat-val" id="stTotal">0</div></div>
+      <div class="stat-card"><div class="stat-label">Sessions</div><div class="stat-val" id="stSessions">0</div></div>
+      <div class="stat-card"><div class="stat-label">Captured Frames</div><div class="stat-val" id="stFrames">0</div></div>
+      <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val" id="stErrors">0</div></div>
+      <div class="stat-card"><div class="stat-label">Avg Latency</div><div class="stat-val" id="stAvg">0 ms</div></div>
+    </section>
+
+    <section class="toolbar">
+      <input id="searchInput" type="search" placeholder="Search app, window, client, tool, params, result, or error…" />
+      <select id="toolFilter">
+        <option value="">All tools</option>
+        <option value="computer/screenshot">computer/screenshot</option>
+        <option value="computer/click">computer/click</option>
+        <option value="computer/mouse_move">computer/mouse_move</option>
+        <option value="computer/type">computer/type</option>
+        <option value="computer/key">computer/key</option>
+        <option value="computer/scroll">computer/scroll</option>
+        <option value="computer/drag">computer/drag</option>
+        <option value="a11y/tree">a11y/tree</option>
+        <option value="a11y/find">a11y/find</option>
+        <option value="a11y/click">a11y/click</option>
+        <option value="a11y/type">a11y/type</option>
+        <option value="system/windows">system/windows</option>
+        <option value="system/command">system/command</option>
+        <option value="system/clipboard">system/clipboard</option>
+      </select>
+      <select id="statusFilter">
+        <option value="">All statuses</option>
+        <option value="ok">OK</option>
+        <option value="error">Error</option>
+      </select>
+    </section>
+
+    <section id="eventList" class="list">
+      <div class="empty">No desktop invocations recorded yet. Connect an AI coding agent to see live activity &amp; replay frames here.</div>
+    </section>
+  </div>
+
+  <!-- Session Replay Modal -->
+  <div id="replayModal" class="replay-backdrop" aria-hidden="true">
+    <div class="replay-modal">
+      <div class="replay-head">
+        <div class="replay-head-left">
+          <strong>Session Replay</strong>
+          <select id="replaySessionSelect" style="min-width:280px"></select>
+        </div>
+        <div class="replay-head-right">
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer;margin-right:4px">
+            <input id="replayActionsOnly" type="checkbox" style="min-width:0;width:auto;accent-color:#7c3aed" />
+            Actions only
+          </label>
+          <button id="replayPrevBtn" title="Previous step (Left Arrow)">&larr; Prev</button>
+          <button id="replayPlayBtn" class="primary" title="Play / Pause (Space)">&#9654; Play</button>
+          <button id="replayNextBtn" title="Next step (Right Arrow)">Next &rarr;</button>
+          <select id="replaySpeedSelect" title="Playback speed">
+            <option value="0.5">0.5&times;</option>
+            <option value="1" selected>1&times;</option>
+            <option value="2">2&times;</option>
+            <option value="4">4&times;</option>
+          </select>
+          <button id="replayCloseBtn" title="Close (Esc)">Close</button>
+        </div>
+      </div>
+      <div class="replay-body">
+        <div class="replay-stage-col">
+          <div id="replayViewport" class="replay-viewport-wrap">
+            <div class="replay-no-frame">Select a session to replay desktop agent actions.</div>
+          </div>
+          <div class="replay-controls">
+            <div class="replay-caption">
+              <div class="replay-caption-main">
+                <span id="replayStepBadge" class="tool-badge">—</span>
+                <span id="replayPhaseBadge" class="phase-badge" style="display:none"></span>
+                <span id="replayStepSummary" class="replay-caption-url">—</span>
+              </div>
+              <span id="replayStepCounter" class="ts">0 / 0</span>
+            </div>
+            <div class="replay-scrubber-row">
+              <input id="replayScrubber" type="range" min="0" max="0" value="0" />
+            </div>
+          </div>
+        </div>
+        <div id="replaySteps" class="replay-steps"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let killTripped = false;
+
+    function fmtTime(ts) {
+      const d = new Date(ts * 1000);
+      return d.toLocaleTimeString([], { hour12: false });
+    }
+
+    const CLIENT_COLORS = {
+      antigravity: "#7c3aed",
+      "claude-code": "#d97706",
+      opencode: "#2563eb",
+      cursor: "#0891b2",
+      codex: "#059669",
+    };
+
+    function clientColor(name) {
+      return CLIENT_COLORS[String(name || "").toLowerCase()] || "#6d28d9";
+    }
+
+    function esc(s) {
+      return String(s ?? "")
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    function parseJsonSafe(str) {
+      try { return JSON.parse(str || "{}"); } catch (_) { return {}; }
+    }
+
+    function renderEvent(ev) {
+      const div = document.createElement("div");
+      div.className = "event" + (ev.status === "error" ? " error" : "");
+      const params = parseJsonSafe(ev.params_json);
+      let target = ev.app_name || ev.window_title || "";
+      if (!target) {
+        if (typeof params.x === "number" && typeof params.y === "number") target = `(${params.x}, ${params.y})`;
+        else if (params.ref_id) target = `ref ${params.ref_id}`;
+        else if (params.text) target = `"${String(params.text).slice(0, 40)}"`;
+        else if (params.keys) target = JSON.stringify(params.keys);
+        else if (params.command) target = String(params.command).slice(0, 48);
+        else target = "—";
+      }
+      const title = ev.window_title && ev.window_title !== target ? `<small>${esc(ev.window_title.slice(0, 60))}</small>` : "";
+      const shotHtml = ev.screenshot_file
+        ? `<div style="margin-top:10px"><div class="section-lbl">Captured Frame</div><img class="shot" src="/screenshots/${encodeURIComponent(ev.screenshot_file)}" loading="lazy" /></div>`
+        : "";
+      const errHtml = ev.error
+        ? `<div style="margin-top:10px"><div class="section-lbl" style="color:#fca5a5">Error</div><pre style="color:#fca5a5">${esc(ev.error)}</pre></div>`
+        : "";
+      div.innerHTML = `
+        <div class="event-head">
+          <span class="ts">${fmtTime(ev.ts)}</span>
+          <span class="client-badge" style="background:${clientColor(ev.client)}" title="${esc(ev.client || "agent")}">${esc(ev.client || "agent")}</span>
+          <span class="tool-badge">${esc(ev.tool)}</span>
+          <span class="target">${esc(target)}${title}</span>
+          <span class="dur">${ev.duration_ms} ms</span>
+          <span class="status ${ev.status}">${esc(ev.status)}</span>
+        </div>
+        <div class="event-body">
+          <div style="margin-bottom:8px;color:#94a3b8;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <div><b>Client:</b> ${esc(ev.client || "agent")} &nbsp;|&nbsp; <b>Session:</b> ${esc(ev.session_id)}</div>
+            <button class="replay-inline-btn" data-session="${esc(ev.session_id)}" data-event="${esc(ev.id)}">&#9654; Replay this session</button>
+          </div>
+          <div class="kv-grid">
+            <div><div class="section-lbl">Parameters</div><pre>${esc(ev.params_json || "{}")}</pre></div>
+            <div><div class="section-lbl">Result Summary</div><pre>${esc(ev.result_summary || "—")}</pre></div>
+          </div>
+          ${errHtml}
+          ${shotHtml}
+        </div>
+      `;
+      div.querySelector(".event-head").addEventListener("click", () => div.classList.toggle("open"));
+      const rbtn = div.querySelector(".replay-inline-btn");
+      if (rbtn) {
+        rbtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openReplay(ev.session_id, ev.id);
+        });
+      }
+      return div;
+    }
+
+    async function loadStatus() {
+      try {
+        const res = await fetch("/api/status");
+        if (!res.ok) return;
+        const s = await res.json();
+        const ok = Boolean(s.permissions && s.permissions.accessibility && s.permissions.screen_recording);
+        document.getElementById("permDot").classList.toggle("ok", ok);
+        document.getElementById("permText").textContent = `${s.os || "os"} · ${ok ? "Permissions OK" : "Check Permissions"}`;
+        killTripped = Boolean(s.kill_switch_tripped);
+        const btn = document.getElementById("killBtn");
+        btn.textContent = killTripped ? "Resume Agent (Halted)" : "Emergency Halt";
+        btn.classList.toggle("warn", killTripped);
+      } catch (_) {}
+    }
+
+    async function loadAudit() {
+      const q = document.getElementById("searchInput").value.trim();
+      const tool = document.getElementById("toolFilter").value;
+      const status = document.getElementById("statusFilter").value;
+      const qs = new URLSearchParams({ limit: "150" });
+      if (q) qs.set("q", q);
+      if (tool) qs.set("tool", tool);
+      if (status) qs.set("status", status);
+
+      const res = await fetch(`/api/audit?${qs}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      document.getElementById("stTotal").textContent = data.stats.total;
+      document.getElementById("stSessions").textContent = data.stats.sessions;
+      document.getElementById("stFrames").textContent = data.stats.frames;
+      document.getElementById("stErrors").textContent = data.stats.errors;
+      document.getElementById("stAvg").textContent = `${data.stats.avg_ms} ms`;
+
+      const list = document.getElementById("eventList");
+      list.innerHTML = "";
+      if (!data.events.length) {
+        list.innerHTML = '<div class="empty">No matching invocations found.</div>';
+        return;
+      }
+      for (const ev of data.events) {
+        list.appendChild(renderEvent(ev));
+      }
+    }
+
+    document.getElementById("killBtn").addEventListener("click", async () => {
+      await fetch("/api/kill_switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tripped: !killTripped }),
+      });
+      await loadStatus();
+    });
+    document.getElementById("exportBtn").addEventListener("click", () => { window.location.href = "/api/export"; });
+    document.getElementById("clearBtn").addEventListener("click", async () => {
+      if (!confirm("Clear all audit history and saved replay frames?")) return;
+      await fetch("/api/clear", { method: "POST" });
+      await loadAudit();
+    });
+    for (const id of ["searchInput", "toolFilter", "statusFilter"]) {
+      document.getElementById(id).addEventListener("input", loadAudit);
+    }
+
+    // --- Session Replay Player ---
+    const replayState = {
+      open: false, rawEvents: [], frames: [], index: 0,
+      playing: false, timer: null, speed: 1, actionsOnly: false,
+      cursorInitialized: false, lastPos: null,
+    };
+
+    const ACTION_TOOLS = new Set([
+      "computer/click", "computer/drag", "computer/type", "computer/key", "computer/scroll",
+      "a11y/click", "a11y/type", "system/windows",
+    ]);
+
+    function expandSessionFrames(events, actionsOnly = false) {
+      const frames = [];
+      for (const ev of events) {
+        if (actionsOnly && !ACTION_TOOLS.has(ev.tool)) continue;
+        const meta = parseJsonSafe(ev.meta_json);
+        const params = parseJsonSafe(ev.params_json);
+        const x = typeof meta.x === "number" ? meta.x : (typeof params.x === "number" ? params.x : (typeof params.end_x === "number" ? params.end_x : null));
+        const y = typeof meta.y === "number" ? meta.y : (typeof params.y === "number" ? params.y : (typeof params.end_y === "number" ? params.end_y : null));
+        const mergedMeta = {
+          x, y,
+          box: meta.box || null,
+          viewport: meta.viewport || null,
+          ref: meta.ref || params.ref_id || null,
+        };
+
+        if (ev.before_screenshot_file && ev.screenshot_file) {
+          frames.push({ event: ev, phase: "action", frameFile: ev.before_screenshot_file, meta: mergedMeta, showActionCursor: true });
+          frames.push({ event: ev, phase: "result", frameFile: ev.screenshot_file, meta: mergedMeta, showActionCursor: true });
+        } else {
+          frames.push({
+            event: ev,
+            phase: mergedMeta.x !== null ? "action" : "step",
+            frameFile: ev.before_screenshot_file || ev.screenshot_file || null,
+            meta: mergedMeta,
+            showActionCursor: mergedMeta.x !== null,
+          });
+        }
+      }
+      return frames;
+    }
+
+    function stopReplayTimer() {
+      replayState.playing = false;
+      clearTimeout(replayState.timer);
+      replayState.timer = null;
+      document.getElementById("replayPlayBtn").innerHTML = "&#9654; Play";
+    }
+
+    function scheduleNextReplayStep() {
+      if (!replayState.playing) return;
+      if (replayState.index >= replayState.frames.length - 1) { stopReplayTimer(); return; }
+      const cur = replayState.frames[replayState.index];
+      const next = replayState.frames[replayState.index + 1];
+      let rawGapMs = cur.event.id === next.event.id ? 850 : Math.max(400, Math.min(2200, Math.round((next.event.ts - cur.event.ts) * 1000)));
+      const delayMs = Math.max(200, Math.round(rawGapMs / replayState.speed));
+      replayState.timer = setTimeout(() => {
+        if (!replayState.playing) return;
+        renderReplayStep(replayState.index + 1);
+        scheduleNextReplayStep();
+      }, delayMs);
+    }
+
+    function findEffectiveFrame(idx) {
+      const item = replayState.frames[idx];
+      if (!item) return null;
+      if (item.frameFile) return item.frameFile;
+      for (let i = idx - 1; i >= 0; i--) {
+        if (replayState.frames[i].frameFile) return replayState.frames[i].frameFile;
+      }
+      return null;
+    }
+
+    function positionReplayOverlay(box, img, item, params) {
+      const cursor = document.getElementById("replayCursor");
+      const cursorTag = document.getElementById("replayCursorTag");
+      const hl = document.getElementById("replayHighlight");
+      const ring = document.getElementById("replayClickRing");
+      const hud = document.getElementById("replayActionHud");
+      if (!cursor || !hl || !ring || !hud) return;
+
+      const ev = item.event;
+      const { x, y, box: targetBox, viewport } = item.meta;
+      const hasCoords = item.showActionCursor && typeof x === "number" && typeof y === "number";
+
+      let hudHtml = "";
+      if (ev.tool === "computer/click" || ev.tool === "a11y/click") {
+        const tgt = params.ref_id ? `<kbd>${esc(params.ref_id)}</kbd>` : `(${Math.round(x ?? 0)}, ${Math.round(y ?? 0)})`;
+        hudHtml = item.phase === "result" ? `Clicked ${tgt} — after` : `Click ${tgt}`;
+      } else if (ev.tool === "computer/type" || ev.tool === "a11y/type") {
+        const txt = String(params.text ?? "");
+        const shown = txt.length > 48 ? txt.slice(0, 48) + "…" : txt;
+        hudHtml = `Type <kbd>${esc(shown)}</kbd>`;
+      } else if (ev.tool === "computer/key") {
+        const keys = Array.isArray(params.keys) ? params.keys.join("+") : "";
+        hudHtml = `Press <kbd>${esc(keys)}</kbd>`;
+      } else if (ev.tool === "computer/scroll") {
+        hudHtml = `Scroll dx=${esc(params.delta_x ?? 0)}, dy=${esc(params.delta_y ?? 0)}`;
+      } else if (ev.tool === "computer/drag") {
+        hudHtml = `Drag (${esc(params.start_x)}, ${esc(params.start_y)}) → (${esc(params.end_x)}, ${esc(params.end_y)})`;
+      }
+      if (hudHtml) { hud.innerHTML = hudHtml; hud.classList.add("show"); } else { hud.classList.remove("show"); }
+
+      if (!hasCoords) {
+        hl.classList.remove("show");
+        ring.classList.remove("show");
+        if (!replayState.lastPos) cursor.classList.remove("show");
+        return;
+      }
+
+      const vw = viewport?.width || img.naturalWidth || 1512;
+      const vh = viewport?.height || img.naturalHeight || 982;
+      const leftPct = Math.max(0, Math.min(100, (x / vw) * 100));
+      const topPct = Math.max(0, Math.min(100, (y / vh) * 100));
+      replayState.lastPos = { leftPct, topPct };
+
+      if (targetBox && targetBox.w > 0 && targetBox.h > 0 && item.phase === "action") {
+        hl.style.left = `${(targetBox.x / vw) * 100}%`;
+        hl.style.top = `${(targetBox.y / vh) * 100}%`;
+        hl.style.width = `${(targetBox.w / vw) * 100}%`;
+        hl.style.height = `${(targetBox.h / vh) * 100}%`;
+        hl.classList.add("show");
+      } else {
+        hl.classList.remove("show");
+      }
+
+      if (item.phase === "action") {
+        ring.style.left = `${leftPct}%`;
+        ring.style.top = `${topPct}%`;
+        ring.classList.add("show");
+      } else {
+        ring.classList.remove("show");
+      }
+
+      if (!replayState.cursorInitialized) {
+        cursor.classList.add("instant");
+        cursor.style.left = `${leftPct}%`;
+        cursor.style.top = `${topPct}%`;
+        cursor.getBoundingClientRect();
+        cursor.classList.remove("instant");
+        replayState.cursorInitialized = true;
+      } else {
+        cursor.style.left = `${leftPct}%`;
+        cursor.style.top = `${topPct}%`;
+      }
+
+      const clientLabel = ev.client || "Agent";
+      cursorTag.textContent = `${clientLabel} · ${params.ref_id || ev.tool.split("/")[1] || "act"}`;
+      cursor.classList.add("show");
+
+      if (item.phase === "action") {
+        const ripple = document.createElement("div");
+        ripple.className = "replay-ripple";
+        ripple.style.left = `${leftPct}%`;
+        ripple.style.top = `${topPct}%`;
+        box.appendChild(ripple);
+        setTimeout(() => ripple.remove(), 680);
+      }
+    }
+
+    function renderReplayStep(idx) {
+      if (!replayState.frames.length) return;
+      idx = Math.max(0, Math.min(idx, replayState.frames.length - 1));
+      replayState.index = idx;
+      const item = replayState.frames[idx];
+      const ev = item.event;
+      const params = parseJsonSafe(ev.params_json);
+
+      const scrubber = document.getElementById("replayScrubber");
+      scrubber.max = String(Math.max(0, replayState.frames.length - 1));
+      scrubber.value = String(idx);
+      document.getElementById("replayStepCounter").textContent = `${idx + 1} / ${replayState.frames.length}`;
+      document.getElementById("replayStepBadge").textContent = ev.tool;
+
+      const phaseBadge = document.getElementById("replayPhaseBadge");
+      if (item.phase === "action") { phaseBadge.style.display = "inline-block"; phaseBadge.className = "phase-badge action"; phaseBadge.textContent = "Target"; }
+      else if (item.phase === "result") { phaseBadge.style.display = "inline-block"; phaseBadge.className = "phase-badge"; phaseBadge.textContent = "After"; }
+      else { phaseBadge.style.display = "none"; }
+
+      let detail = ev.app_name || ev.window_title || "";
+      if (ev.status === "error" && ev.error) detail = `ERROR: ${ev.error}`;
+      document.getElementById("replayStepSummary").textContent = `${fmtTime(ev.ts)} · ${detail || ev.tool} (${ev.duration_ms} ms)`;
+
+      const stepsEl = document.getElementById("replaySteps");
+      stepsEl.querySelectorAll(".replay-step").forEach((el, i) => {
+        el.classList.toggle("active", i === idx);
+        if (i === idx) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      });
+
+      const vp = document.getElementById("replayViewport");
+      const frameFile = findEffectiveFrame(idx);
+      if (!frameFile) {
+        vp.innerHTML = `<div class="replay-no-frame"><div style="font-weight:700;color:#ddd6fe;margin-bottom:6px">${esc(ev.tool)}</div><div>${esc(detail || "No screenshot frame captured for this step.")}</div></div>`;
+        replayState.cursorInitialized = false;
+        return;
+      }
+
+      let box = vp.querySelector(".replay-frame-box");
+      if (!box) {
+        vp.innerHTML = `
+          <div class="replay-frame-box">
+            <img id="replayFrameImg" alt="Session replay frame" />
+            <div id="replayHighlight" class="replay-highlight"></div>
+            <div id="replayClickRing" class="replay-click-ring"></div>
+            <div id="replayCursor" class="replay-cursor">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 4px rgba(0,0,0,0.5))">
+                <path d="M4.5 2.5L20 11.2L12.6 13.1L9.6 20.5L4.5 2.5Z" fill="#7C3AED" stroke="#FFFFFF" stroke-width="1.8" stroke-linejoin="round"/>
+              </svg>
+              <span id="replayCursorTag" class="replay-cursor-tag">Agent</span>
+            </div>
+            <div id="replayActionHud" class="replay-action-hud"></div>
+          </div>`;
+        box = vp.querySelector(".replay-frame-box");
+        replayState.cursorInitialized = false;
+      }
+
+      const img = document.getElementById("replayFrameImg");
+      const targetSrc = `/screenshots/${encodeURIComponent(frameFile)}`;
+      const applyOverlay = () => positionReplayOverlay(box, img, item, params);
+      if (!img.getAttribute("src") || !img.getAttribute("src").endsWith(targetSrc)) {
+        img.onload = applyOverlay;
+        img.src = targetSrc;
+        if (img.complete && img.naturalWidth > 0) applyOverlay();
+      } else {
+        applyOverlay();
+      }
+    }
+
+    function rebuildReplayTimeline(focusEventId = null) {
+      stopReplayTimer();
+      replayState.cursorInitialized = false;
+      replayState.lastPos = null;
+      replayState.frames = expandSessionFrames(replayState.rawEvents, replayState.actionsOnly);
+
+      const stepsEl = document.getElementById("replaySteps");
+      stepsEl.innerHTML = "";
+      replayState.frames.forEach((item, i) => {
+        const ev = item.event;
+        const div = document.createElement("div");
+        div.className = "replay-step";
+        const frameIcon = item.frameFile ? "&#128247; " : "";
+        const phaseTxt = item.phase === "action" ? " [Target]" : item.phase === "result" ? " [After]" : "";
+        div.innerHTML = `
+          <div class="replay-step-top">
+            <span class="tool-badge">${esc(ev.tool)}${phaseTxt}</span>
+            <span class="ts">${frameIcon}${fmtTime(ev.ts)}</span>
+          </div>
+          <div class="replay-step-sub">${esc(ev.app_name || ev.window_title || "—")}</div>`;
+        div.addEventListener("click", () => { stopReplayTimer(); renderReplayStep(i); });
+        stepsEl.appendChild(div);
+      });
+
+      if (!replayState.frames.length) {
+        document.getElementById("replayViewport").innerHTML = '<div class="replay-no-frame">No matching steps in this session.</div>';
+        return;
+      }
+      let startIdx = 0;
+      if (focusEventId) {
+        const found = replayState.frames.findIndex((f) => f.event.id === focusEventId);
+        if (found >= 0) startIdx = found;
+      }
+      renderReplayStep(startIdx);
+    }
+
+    async function loadReplaySession(sessionId, focusEventId = null) {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
+      const data = await res.json();
+      replayState.rawEvents = data.events || [];
+      rebuildReplayTimeline(focusEventId);
+    }
+
+    async function openReplay(preferredSessionId = null, focusEventId = null) {
+      const res = await fetch("/api/sessions?limit=50");
+      if (!res.ok) return;
+      const data = await res.json();
+      const sessions = data.sessions || [];
+      const sel = document.getElementById("replaySessionSelect");
+      sel.innerHTML = "";
+      if (!sessions.length) {
+        sel.innerHTML = '<option value="">No sessions recorded yet</option>';
+      } else {
+        for (const s of sessions) {
+          const opt = document.createElement("option");
+          opt.value = s.session_id;
+          const client = s.client || "agent";
+          opt.textContent = `[${client}] ${s.session_id} · ${s.event_count} steps (${s.frame_count} frames) · ${fmtTime(s.started_at)}`;
+          sel.appendChild(opt);
+        }
+      }
+      const modal = document.getElementById("replayModal");
+      modal.classList.add("open");
+      modal.setAttribute("aria-hidden", "false");
+      replayState.open = true;
+      if (sessions.length) {
+        const targetSession = preferredSessionId || sessions[0].session_id;
+        sel.value = targetSession;
+        await loadReplaySession(targetSession, focusEventId);
+      }
+    }
+
+    function closeReplay() {
+      stopReplayTimer();
+      const modal = document.getElementById("replayModal");
+      modal.classList.remove("open");
+      modal.setAttribute("aria-hidden", "true");
+      replayState.open = false;
+    }
+
+    document.getElementById("replayOpenBtn").addEventListener("click", () => openReplay());
+    document.getElementById("replayCloseBtn").addEventListener("click", closeReplay);
+    document.getElementById("replayModal").addEventListener("click", (e) => { if (e.target.id === "replayModal") closeReplay(); });
+    document.getElementById("replaySessionSelect").addEventListener("change", (e) => { if (e.target.value) loadReplaySession(e.target.value); });
+    document.getElementById("replayPlayBtn").addEventListener("click", () => {
+      if (!replayState.frames.length) return;
+      if (replayState.playing) stopReplayTimer();
+      else {
+        if (replayState.index >= replayState.frames.length - 1) renderReplayStep(0);
+        replayState.playing = true;
+        document.getElementById("replayPlayBtn").innerHTML = "&#10074;&#10074; Pause";
+        scheduleNextReplayStep();
+      }
+    });
+    document.getElementById("replayPrevBtn").addEventListener("click", () => { stopReplayTimer(); renderReplayStep(replayState.index - 1); });
+    document.getElementById("replayNextBtn").addEventListener("click", () => { stopReplayTimer(); renderReplayStep(replayState.index + 1); });
+    document.getElementById("replaySpeedSelect").addEventListener("change", (e) => { replayState.speed = Number(e.target.value) || 1; });
+    document.getElementById("replayActionsOnly").addEventListener("change", (e) => { replayState.actionsOnly = Boolean(e.target.checked); rebuildReplayTimeline(); });
+    document.getElementById("replayScrubber").addEventListener("input", (e) => { stopReplayTimer(); renderReplayStep(Number(e.target.value)); });
+    document.addEventListener("keydown", (e) => {
+      if (!replayState.open) return;
+      if (e.key === "Escape") closeReplay();
+      else if (e.key === "ArrowLeft") { stopReplayTimer(); renderReplayStep(replayState.index - 1); }
+      else if (e.key === "ArrowRight") { stopReplayTimer(); renderReplayStep(replayState.index + 1); }
+      else if (e.key === " ") { e.preventDefault(); document.getElementById("replayPlayBtn").click(); }
+    });
+
+    const es = new EventSource("/api/events");
+    es.onmessage = () => { loadStatus(); loadAudit(); };
+
+    loadStatus();
+    loadAudit();
+    setInterval(loadStatus, 5000);
+  </script>
+</body>
+</html>

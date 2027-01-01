@@ -33,7 +33,8 @@ python3 ./scripts/install.py --target codex
 python3 ./scripts/install.py --target all
 ```
 
-## 4. Verify End-to-End
-1. Run `cargo test` — all tests should pass.
-2. Restart or reload your IDE MCP servers and call `system/permissions` and `computer/display_info`.
-3. Confirm `accessibility: true` and `screen_recording: true` on macOS.
+## 4. Verify End-to-End & Audit Dashboard
+1. Run `./scripts/init-token.sh --copy` to initialize your local bearer token (`~/.ja-agent-computer-use/auth.token`, `0600`).
+2. Run `cargo test` — all tests should pass.
+3. Restart or reload your IDE MCP servers and call `system/permissions`, `computer/display_info`, and `audit/summary`.
+4. Open `http://127.0.0.1:18766` and sign in with your token to view the live Audit & Replay Dashboard.

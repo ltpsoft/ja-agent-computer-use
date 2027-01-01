@@ -409,3 +409,60 @@ async fn test_macos_native_window_list() {
         assert!(w["bounds"]["w"].is_u64());
     }
 }
+
+#[tokio::test]
+async fn test_persistent_audit_store_and_redaction() {
+    use ja_agent_computer_use::audit::{ensure_auth_token, redact_json_value, AuditStore};
+
+    let tmp = std::env::temp_dir().join(format!("ocu-audit-test-{}", uuid::Uuid::new_v4()));
+    let tok = ensure_auth_token(&tmp).expect("create token");
+    assert!(tok.len() >= 32);
+    // Calling again returns the exact same persisted token
+    assert_eq!(ensure_auth_token(&tmp).unwrap(), tok);
+
+    let store = AuditStore::open(tmp.clone()).expect("open audit db");
+    let redacted = redact_json_value(&serde_json::json!({
+        "password": "super-secret-password",
+        "note": "key sk-1234567890abcdef1234567890",
+        "x": 100
+    }));
+    assert_eq!(redacted["password"], "[REDACTED]");
+    assert!(!redacted["note"].as_str().unwrap().contains("sk-1234567890"));
+    assert_eq!(redacted["x"], 100);
+
+    let ev = store.record(
+        "sess-1",
+        "antigravity",
+        "computer/click",
+        &serde_json::json!({"x": 420, "y": 310, "api_key": "secret123"}),
+        "{\"success\":true}",
+        &serde_json::json!({"x": 420, "y": 310, "viewport": {"width": 1512, "height": 982}}),
+        "ok",
+        None,
+        18,
+        "Finder",
+        "Desktop",
+        Some((b"fake-before-jpg", "jpg")),
+        Some((b"fake-after-jpg", "jpg")),
+    );
+    assert!(ev.before_screenshot_file.is_some());
+    assert!(ev.screenshot_file.is_some());
+    assert!(!ev.params_json.contains("secret123"));
+
+    let stats = store.stats();
+    assert_eq!(stats.total, 1);
+    assert_eq!(stats.sessions, 1);
+    assert_eq!(stats.frames, 1);
+
+    let sessions = store.list_sessions(10);
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].session_id, "sess-1");
+    assert_eq!(sessions[0].client, "antigravity");
+
+    let events = store.get_session_events("sess-1");
+    assert_eq!(events.len(), 1);
+
+    store.clear();
+    assert_eq!(store.stats().total, 0);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

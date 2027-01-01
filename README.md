@@ -52,6 +52,16 @@ In **System Settings > Privacy & Security**, grant your terminal/IDE host app:
 
 Verify at any time with the `system/permissions` MCP tool.
 
+## Audit & Replay Dashboard (`http://127.0.0.1:18766`)
+
+Matching [`ja-agent-browser-use`](https://github.com/ltpsoft/ja-agent-browser-use), `ja-agent-computer-use` automatically persists every tool invocation and before/after visual frame to `~/.ja-agent-computer-use/audit.db` (SQLite, `0600`) and serves an authenticated local **Audit & Replay Dashboard** on **`http://127.0.0.1:18766`** (port `18766` so it runs cleanly alongside `ja-agent-browser-use` on `18765`):
+
+- **Per-user 256-bit bearer token** (`~/.ja-agent-computer-use/auth.token`, `0600`) — initialize or copy anytime with `./scripts/init-token.sh --copy`.
+- **Separate ephemeral dashboard cookie** via `POST /api/login` (`HttpOnly; SameSite=Strict`) with failed-attempt rate limiting + strict CSP/frame headers.
+- **Visual Session Replay Player** — scrub or play back any agent session at `0.5x`–`4x` speed with before/after frames, animated cursor, click ring, accessibility highlight box, and floating Action HUD.
+- **Automatic secret redaction & screenshot retention pruning** (default 7 days / max 500 frames; configure with `JA_COMPUTER_SAVE_SCREENSHOTS`, `JA_COMPUTER_MAX_SCREENSHOTS`, `JA_COMPUTER_RETENTION_DAYS`).
+- **Live Emergency Halt button** in the dashboard header (synced with the hardware double-Escape kill switch).
+
 ## Safety & Emergency Kill Switch
 
 - **Hardware Kill Switch (Skydive-style):** Double-press **`Escape`** within 1 second at any time to immediately halt all desktop control actions. Reset via `safety/kill_switch` (`action: "reset"`).

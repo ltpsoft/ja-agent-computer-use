@@ -62,7 +62,14 @@ pub struct ConfirmConfig {
 pub struct AuditConfig {
     pub enabled: bool,
     pub max_entries: usize,
+    #[serde(default = "default_dashboard_enabled")]
+    pub dashboard_enabled: bool,
+    #[serde(default = "default_dashboard_port")]
+    pub dashboard_port: u16,
 }
+
+fn default_dashboard_enabled() -> bool { true }
+fn default_dashboard_port() -> u16 { 18766 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RateLimitConfig {
@@ -175,6 +182,8 @@ impl Default for Config {
             audit: AuditConfig {
                 enabled: true,
                 max_entries: 1000,
+                dashboard_enabled: true,
+                dashboard_port: 18766,
             },
             rate_limit: RateLimitConfig {
                 enabled: true,

@@ -61,8 +61,14 @@ thiserror = "2"
 # Date/time for audit log
 chrono = { version = "0.4", features = ["serde"] }
 
-# Session IDs for SSE isolation
+# Session IDs for SSE isolation & audit events
 uuid = { version = "1", features = ["v4"] }
+
+# Persistent SQLite audit & replay store (bundled = zero system deps)
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Cryptographic RNG for auth tokens & session cookies
+rand = "0.8"
 
 # Local LLM — llama.cpp native bindings (optional, feature-gated)
 llama-cpp-2 = { version = "0.1", optional = true }

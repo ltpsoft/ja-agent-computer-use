@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::audit::AuditStore;
 use crate::browser::CdpClient;
 use crate::llm::LocalLlm;
 use crate::platform::{self, Platform, ScreenCapture, InputSimulation, AccessibilityTree, SystemTools};
@@ -16,9 +17,12 @@ pub struct McpContext<'a> {
     pub browser: Option<&'a CdpClient>,
     pub vision: Option<&'a VisionAnalyser>,
     pub audit_log: Option<&'a AuditLog>,
+    pub audit_store: Option<&'a AuditStore>,
+    pub dashboard_url: Option<&'a str>,
     pub sandbox: Option<&'a Sandbox>,
     pub kill_switch: &'a KillSwitch,
     pub session_id: &'a str,
+    pub client_name: &'a str,
     pub args: Value,
 }
 
@@ -44,11 +48,14 @@ pub struct ToolRegistry {
     pub browser: Option<Arc<CdpClient>>,
     pub vision: Option<Arc<VisionAnalyser>>,
     pub audit_log: AuditLog,
+    pub audit_store: Option<Arc<AuditStore>>,
+    pub dashboard_url: Option<String>,
     pub sandbox: Arc<Sandbox>,
     pub confirmation_gate: Arc<ConfirmationGate>,
     pub kill_switch: Arc<KillSwitch>,
     pub rate_limiter: RateLimiter,
     pub session_id: String,
+    pub client_name: String,
 }
 
 impl ToolRegistry {
@@ -93,14 +100,29 @@ impl ToolRegistry {
             browser: browser.map(Arc::new),
             vision: vision.map(Arc::new),
             audit_log: AuditLog::new(1000),
+            audit_store: None,
+            dashboard_url: None,
             sandbox: Arc::new(sandbox),
             confirmation_gate: Arc::new(confirmation_gate),
             kill_switch,
             rate_limiter,
+            client_name: session_id.clone(),
             session_id,
         };
         reg.register_all();
         reg
+    }
+
+    /// Attach a persistent SQLite `AuditStore` + client name + dashboard URL for live Audit & Replay.
+    pub fn set_audit_store(
+        &mut self,
+        store: Arc<AuditStore>,
+        client_name: String,
+        dashboard_url: Option<String>,
+    ) {
+        self.audit_store = Some(store);
+        self.client_name = client_name;
+        self.dashboard_url = dashboard_url;
     }
 
     /// Create a new registry sharing the same backend state but with an isolated session.
@@ -113,11 +135,14 @@ impl ToolRegistry {
             browser: self.browser.clone(),
             vision: self.vision.clone(),
             audit_log: AuditLog::new(1000),
+            audit_store: self.audit_store.clone(),
+            dashboard_url: self.dashboard_url.clone(),
             sandbox: self.sandbox.clone(),
             confirmation_gate: self.confirmation_gate.clone(),
             kill_switch: self.kill_switch.clone(),
             rate_limiter: RateLimiter::new(true, 30, 1),
             session_id: session_id.to_string(),
+            client_name: self.client_name.clone(),
         };
         reg.register_all();
         reg
@@ -150,6 +175,58 @@ impl ToolRegistry {
             return Ok(serde_json::json!({ "cancelled": true, "reason": "User denied confirmation" }));
         }
 
+        // Optional pre-action replay frame & target metadata for visual desktop actions
+        let is_visual_action = matches!(
+            name,
+            "computer/click"
+                | "computer/drag"
+                | "computer/type"
+                | "computer/key"
+                | "computer/scroll"
+                | "a11y/click"
+                | "a11y/type"
+        );
+        let capture_replay = is_visual_action
+            && self
+                .audit_store
+                .as_ref()
+                .map_or(false, |s| s.save_screenshots);
+
+        let mut replay_meta = serde_json::json!({});
+        let before_jpeg = if capture_replay {
+            if let Ok(di) = self.platform.display_info().await {
+                replay_meta["viewport"] = serde_json::json!({
+                    "width": di.logical_width,
+                    "height": di.logical_height,
+                    "scale_factor": di.scale_factor
+                });
+            }
+            if let (Some(x), Some(y)) = (args.get("x").and_then(|v| v.as_i64()), args.get("y").and_then(|v| v.as_i64())) {
+                replay_meta["x"] = serde_json::json!(x);
+                replay_meta["y"] = serde_json::json!(y);
+            } else if let (Some(x), Some(y)) = (args.get("end_x").and_then(|v| v.as_i64()), args.get("end_y").and_then(|v| v.as_i64())) {
+                replay_meta["x"] = serde_json::json!(x);
+                replay_meta["y"] = serde_json::json!(y);
+            } else if let Some(ref_id) = args.get("ref_id").and_then(|v| v.as_str()) {
+                replay_meta["ref"] = serde_json::json!(ref_id);
+                if let Ok(info) = self.platform.get_element_info(ref_id).await {
+                    let cx = info.bounds.x + (info.bounds.w / 2) as i32;
+                    let cy = info.bounds.y + (info.bounds.h / 2) as i32;
+                    replay_meta["x"] = serde_json::json!(cx);
+                    replay_meta["y"] = serde_json::json!(cy);
+                    replay_meta["box"] = serde_json::json!({
+                        "x": info.bounds.x,
+                        "y": info.bounds.y,
+                        "w": info.bounds.w,
+                        "h": info.bounds.h
+                    });
+                }
+            }
+            capture_replay_jpeg(&self.platform).await
+        } else {
+            None
+        };
+
         // Execute
         let start = std::time::Instant::now();
         let ctx = McpContext {
@@ -158,9 +235,12 @@ impl ToolRegistry {
             browser: self.browser.as_deref(),
             vision: self.vision.as_deref(),
             audit_log: Some(&self.audit_log),
+            audit_store: self.audit_store.as_deref(),
+            dashboard_url: self.dashboard_url.as_deref(),
             sandbox: Some(&self.sandbox),
             kill_switch: &*self.kill_switch,
             session_id: &self.session_id,
+            client_name: &self.client_name,
             args: args.clone(),
         };
         let result = tool.handler.call(ctx).await;
@@ -175,13 +255,60 @@ impl ToolRegistry {
             _ => result,
         };
 
-        // Audit log
+        // In-memory audit log
         let session_id = &self.session_id;
         match &result {
             Ok(val) => { self.audit_log.record(session_id, name, &args, val, duration_ms).await; }
             Err(e) => {
                 let err_val = serde_json::json!({ "error": e.to_string() });
                 self.audit_log.record(session_id, name, &args, &err_val, duration_ms).await;
+            }
+        }
+
+        // Persistent SQLite Audit & Replay Store
+        if let Some(ref store) = self.audit_store {
+            if !matches!(name, "audit/recent" | "audit/summary") {
+                let after_frame_owned: Option<(Vec<u8>, &'static str)> = if name == "computer/screenshot" {
+                    result.as_ref().ok().and_then(|val| {
+                        let b64 = val.get("data")?.as_str()?;
+                        use base64::Engine;
+                        let png = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+                        Some((png, "png"))
+                    })
+                } else if capture_replay {
+                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                    capture_replay_jpeg(&self.platform).await.map(|b| (b, "jpg"))
+                } else {
+                    None
+                };
+
+                let (status, summary, err_opt) = match &result {
+                    Ok(val) => {
+                        let summ = if name == "computer/screenshot" {
+                            "{\"type\":\"image\",\"mimeType\":\"image/png\"}".to_string()
+                        } else {
+                            serde_json::to_string(val).unwrap_or_default()
+                        };
+                        ("ok", summ, None)
+                    }
+                    Err(e) => ("error", String::new(), Some(e.to_string())),
+                };
+
+                store.record(
+                    session_id,
+                    &self.client_name,
+                    name,
+                    &args,
+                    &summary,
+                    &replay_meta,
+                    status,
+                    err_opt.as_deref(),
+                    duration_ms,
+                    "",
+                    "",
+                    before_jpeg.as_deref().map(|b| (b, "jpg")),
+                    after_frame_owned.as_ref().map(|(b, ext)| (b.as_slice(), *ext)),
+                );
             }
         }
 
@@ -617,6 +744,18 @@ impl ToolRegistry {
                 }
             }),
             handler: Box::new(AuditRecent),
+        });
+
+        self.register(Tool {
+            name: "audit/summary",
+            description: "Get persistent SQLite audit statistics, recent replayable sessions, and the Audit & Replay Dashboard URL",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "sessions_limit": {"type": "integer", "description": "Max recent sessions to return (default: 10)"}
+                }
+            }),
+            handler: Box::new(AuditSummary),
         });
     }
 }
@@ -1080,8 +1219,10 @@ impl ToolHandler for HealthGet {
         Ok(serde_json::json!({
             "status": "ok",
             "os": std::env::consts::OS,
-            "client": ctx.session_id,
+            "client": ctx.client_name,
+            "session_id": ctx.session_id,
             "version": env!("CARGO_PKG_VERSION"),
+            "dashboard_url": ctx.dashboard_url,
             "llm_enabled": ctx.llm.is_some(),
             "browser_enabled": ctx.browser.is_some(),
             "vision_enabled": ctx.vision.is_some(),
@@ -1101,6 +1242,46 @@ impl ToolHandler for AuditRecent {
             .recent(count).await;
         Ok(serde_json::json!({ "entries": entries }))
     }
+}
+
+struct AuditSummary;
+#[async_trait]
+impl ToolHandler for AuditSummary {
+    async fn call(&self, ctx: McpContext<'_>) -> anyhow::Result<Value> {
+        let limit = ctx.args.get("sessions_limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
+        if let Some(store) = ctx.audit_store {
+            let stats = store.stats();
+            let sessions = store.list_sessions(limit);
+            Ok(serde_json::json!({
+                "stats": stats,
+                "sessions": sessions,
+                "dashboard_url": ctx.dashboard_url,
+                "data_dir": store.data_dir,
+            }))
+        } else {
+            Ok(serde_json::json!({
+                "stats": { "total": 0, "sessions": 0, "frames": 0, "errors": 0, "avg_ms": 0.0 },
+                "sessions": [],
+                "dashboard_url": ctx.dashboard_url,
+            }))
+        }
+    }
+}
+
+/// Capture a lightweight downscaled JPEG (max width 1280px) for visual replay frames.
+async fn capture_replay_jpeg(platform: &Platform) -> Option<Vec<u8>> {
+    let png = platform.capture_screen(None).await.ok()?;
+    let img = image::load_from_memory(&png).ok()?;
+    let resized = if img.width() > 1280 {
+        let ratio = 1280.0 / img.width() as f64;
+        let new_h = ((img.height() as f64 * ratio).round() as u32).max(1);
+        img.resize(1280, new_h, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    resized.to_rgb8().write_to(&mut out, image::ImageFormat::Jpeg).ok()?;
+    Some(out.into_inner())
 }
 
 /// Classify the severity of a tool action for confirmation gating.

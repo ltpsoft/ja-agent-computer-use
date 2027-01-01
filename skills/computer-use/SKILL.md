@@ -22,4 +22,4 @@ Use this skill when you need to inspect or control native desktop applications (
 4. **Safety & Emergency Kill Switch:**
    - The user can **double-press `Escape` within 1 second** at any time to immediately trip the hardware kill switch and halt all desktop actions.
    - If a tool reports `"Kill switch is active"`, stop immediately, check with the user, and only call `safety/kill_switch` (`action: "reset"`) once the user confirms.
-   - Use `audit/recent` or `health/get` to inspect recent actions and server status.
+   - Use `audit/summary` or `audit/recent` to inspect recent actions, session stats, and the local Audit & Replay Dashboard URL (`http://127.0.0.1:18766`).
