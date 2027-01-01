@@ -191,6 +191,8 @@ extern "C" {
     );
     fn CGEventSetFlags(event: CGEventRef, flags: u64);
     fn CGEventPost(tap: u32, event: CGEventRef);
+    fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
+    fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
 
     fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> CFArrayRef;
     fn CGRectMakeWithDictionaryRepresentation(dict: CFDictionaryRef, rect: *mut CGRect) -> bool;
@@ -411,9 +413,119 @@ struct CachedAxElement {
     node: A11yNode,
 }
 
+/// Manages the optional native macOS transparent cursor & ripple overlay (`ja-computer-overlay`).
+struct OverlayBridge {
+    enabled: bool,
+    client: String,
+    child: Mutex<Option<std::process::Child>>,
+}
+
+impl OverlayBridge {
+    fn new() -> Self {
+        let enabled = std::env::var("JA_COMPUTER_CURSOR_OVERLAY")
+            .map(|v| !matches!(v.to_lowercase().as_str(), "0" | "false" | "no"))
+            .unwrap_or(true);
+        let client = std::env::var("JA_COMPUTER_CLIENT")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "antigravity".into());
+        Self {
+            enabled,
+            client,
+            child: Mutex::new(None),
+        }
+    }
+
+    fn find_overlay_binary() -> Option<std::path::PathBuf> {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let sibling = dir.join("ja-computer-overlay");
+                if sibling.exists() {
+                    return Some(sibling);
+                }
+            }
+        }
+        None
+    }
+
+    fn send(&self, payload: serde_json::Value) {
+        if !self.enabled {
+            return;
+        }
+        let Ok(mut guard) = self.child.lock() else {
+            return;
+        };
+
+        // Ensure child is spawned and alive
+        let needs_spawn = match guard.as_mut() {
+            Some(c) => c.try_wait().ok().flatten().is_some(),
+            None => true,
+        };
+        if needs_spawn {
+            let Some(bin) = Self::find_overlay_binary() else {
+                return;
+            };
+            match std::process::Command::new(bin)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(c) => *guard = Some(c),
+                Err(_) => return,
+            }
+        }
+
+        if let Some(ref mut c) = *guard {
+            if let Some(ref mut stdin) = c.stdin {
+                use std::io::Write;
+                if let Ok(line) = serde_json::to_string(&payload) {
+                    let _ = writeln!(stdin, "{}", line);
+                    let _ = stdin.flush();
+                }
+            }
+        }
+    }
+
+    fn move_to(&self, x: i32, y: i32, label: Option<&str>) {
+        self.send(serde_json::json!({
+            "cmd": "move",
+            "x": x,
+            "y": y,
+            "client": self.client,
+            "label": label,
+        }));
+    }
+
+    fn click_at(&self, x: i32, y: i32, label: Option<&str>) {
+        self.send(serde_json::json!({
+            "cmd": "click",
+            "x": x,
+            "y": y,
+            "client": self.client,
+            "label": label,
+        }));
+    }
+
+    fn highlight_box(&self, bounds: &Bounds) {
+        if bounds.w == 0 || bounds.h == 0 {
+            return;
+        }
+        self.send(serde_json::json!({
+            "cmd": "highlight",
+            "x": bounds.x,
+            "y": bounds.y,
+            "w": bounds.w,
+            "h": bounds.h,
+            "client": self.client,
+        }));
+    }
+}
+
 pub struct MacOSBackend {
     ref_cache: Arc<Mutex<HashMap<String, CachedAxElement>>>,
     next_ref: Arc<AtomicU64>,
+    overlay: Arc<OverlayBridge>,
 }
 
 impl MacOSBackend {
@@ -421,7 +533,40 @@ impl MacOSBackend {
         Ok(Self {
             ref_cache: Arc::new(Mutex::new(HashMap::new())),
             next_ref: Arc::new(AtomicU64::new(1)),
+            overlay: Arc::new(OverlayBridge::new()),
         })
+    }
+
+    fn current_cursor_pos() -> Option<(f64, f64)> {
+        unsafe {
+            let ev = CfOwned::from_create(CGEventCreate(ptr::null()))?;
+            let pt = CGEventGetLocation(ev.as_ptr());
+            Some((pt.x, pt.y))
+        }
+    }
+
+    /// Smoothly glide the real macOS cursor from its current position to `(tx, ty)`
+    /// while animating the transparent agent cursor overlay.
+    async fn glide_cursor(&self, tx: i32, ty: i32, label: Option<&str>) -> Result<()> {
+        self.overlay.move_to(tx, ty, label);
+        let (ex, ey) = (tx as f64, ty as f64);
+        if let Some((sx, sy)) = Self::current_cursor_pos() {
+            let dist = ((ex - sx).powi(2) + (ey - sy).powi(2)).sqrt();
+            if dist > 12.0 {
+                let steps = 10;
+                for i in 1..=steps {
+                    let t = i as f64 / steps as f64;
+                    // Ease-out quadratic
+                    let ease = 1.0 - (1.0 - t) * (1.0 - t);
+                    let cx = sx + (ex - sx) * ease;
+                    let cy = sy + (ey - sy) * ease;
+                    post_mouse_event(K_CG_EVENT_MOUSE_MOVED, cx, cy, K_CG_MOUSE_BUTTON_LEFT, None)?;
+                    tokio::time::sleep(Duration::from_millis(8)).await;
+                }
+                return Ok(());
+            }
+        }
+        post_mouse_event(K_CG_EVENT_MOUSE_MOVED, ex, ey, K_CG_MOUSE_BUTTON_LEFT, None)
     }
 
     /// Hardware kill switch listener (OpenAI Skydive style):
@@ -825,7 +970,7 @@ pub fn macos_keycode(key: &Key) -> Option<u16> {
 #[async_trait::async_trait]
 impl InputSimulation for MacOSBackend {
     async fn mouse_move(&self, x: i32, y: i32) -> Result<()> {
-        post_mouse_event(K_CG_EVENT_MOUSE_MOVED, x as f64, y as f64, K_CG_MOUSE_BUTTON_LEFT, None)
+        self.glide_cursor(x, y, None).await
     }
 
     async fn mouse_click(&self, x: i32, y: i32, button: MouseButton, clicks: u32) -> Result<()> {
@@ -847,9 +992,10 @@ impl InputSimulation for MacOSBackend {
             ),
         };
 
-        // Move cursor first so hover states update naturally
-        post_mouse_event(K_CG_EVENT_MOUSE_MOVED, x as f64, y as f64, cg_btn, None)?;
-        tokio::time::sleep(Duration::from_millis(8)).await;
+        // Smoothly glide cursor to target and animate click ripple on overlay
+        self.glide_cursor(x, y, None).await?;
+        self.overlay.click_at(x, y, None);
+        tokio::time::sleep(Duration::from_millis(12)).await;
 
         let total = clicks.max(1);
         for c in 1..=total {
@@ -867,7 +1013,8 @@ impl InputSimulation for MacOSBackend {
         let (sx, sy) = (from.0 as f64, from.1 as f64);
         let (ex, ey) = (to.0 as f64, to.1 as f64);
 
-        post_mouse_event(K_CG_EVENT_MOUSE_MOVED, sx, sy, K_CG_MOUSE_BUTTON_LEFT, None)?;
+        self.glide_cursor(from.0, from.1, None).await?;
+        self.overlay.click_at(from.0, from.1, None);
         tokio::time::sleep(Duration::from_millis(10)).await;
         post_mouse_event(K_CG_EVENT_LEFT_MOUSE_DOWN, sx, sy, K_CG_MOUSE_BUTTON_LEFT, Some(1))?;
 
@@ -878,6 +1025,7 @@ impl InputSimulation for MacOSBackend {
             let cx = sx + (ex - sx) * t;
             let cy = sy + (ey - sy) * t;
             post_mouse_event(K_CG_EVENT_LEFT_MOUSE_DRAGGED, cx, cy, K_CG_MOUSE_BUTTON_LEFT, None)?;
+            self.overlay.move_to(cx.round() as i32, cy.round() as i32, None);
             tokio::time::sleep(Duration::from_millis(8)).await;
         }
 
@@ -886,7 +1034,7 @@ impl InputSimulation for MacOSBackend {
     }
 
     async fn mouse_scroll(&self, x: i32, y: i32, delta_x: i32, delta_y: i32) -> Result<()> {
-        post_mouse_event(K_CG_EVENT_MOUSE_MOVED, x as f64, y as f64, K_CG_MOUSE_BUTTON_LEFT, None)?;
+        self.glide_cursor(x, y, None).await?;
         tokio::time::sleep(Duration::from_millis(8)).await;
 
         unsafe {
@@ -1053,6 +1201,13 @@ impl AccessibilityTree for MacOSBackend {
                 .with_context(|| format!("Element '{}' not found in AX cache", ref_id))?;
             (cached.element.clone(), cached.node.bounds.clone())
         };
+
+        if bounds.w > 0 && bounds.h > 0 {
+            let cx = bounds.x + (bounds.w / 2) as i32;
+            let cy = bounds.y + (bounds.h / 2) as i32;
+            self.overlay.highlight_box(&bounds);
+            self.overlay.click_at(cx, cy, None);
+        }
 
         // 1. Try native AXPress action first (deterministic, works even if slightly occluded)
         let pressed = unsafe {

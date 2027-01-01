@@ -6,7 +6,7 @@ Cross-platform, native desktop control MCP server for AI coding agents (**Antigr
 
 | Platform | Native Stack | Status |
 | --- | --- | --- |
-| **macOS 12+ (Apple Silicon & Intel)** | CoreGraphics (`CGEvent`, `CGDisplay`, `CGWindowList`), `AXUIElement`, `screencapture` (ScreenCaptureKit), TCC preflight, double-Escape kill switch | ✅ Native & Tested |
+| **macOS 12+ (Apple Silicon & Intel)** | CoreGraphics (`CGEvent`, `CGDisplay`, `CGWindowList`), `AXUIElement`, `screencapture` (ScreenCaptureKit), TCC preflight, double-Escape kill switch, native AppKit animated agent cursor & click-ripple overlay (`ja-computer-overlay`) | ✅ Native & Tested |
 | **Linux (X11 & Wayland)** | AT-SPI2 (`zbus` D-Bus), `x11rb` display/kill-switch, `xdotool`/`ydotool`/`wtype`, `grim`/`import`/`scrot`, `wl-clipboard`/`xclip` | ✅ Native AT-SPI2 + Wayland/X11 |
 | **Windows 10/11** | Win32 `SendInput`, GDI `BitBlt` PNG capture, `IUIAutomation` (UIA), `EnumWindows`, `GetAsyncKeyState` kill switch | ✅ Native Win32 + UIA |
 
