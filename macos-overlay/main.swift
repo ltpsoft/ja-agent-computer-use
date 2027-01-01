@@ -13,6 +13,7 @@ struct OverlayCmd: Decodable {
     let h: Double?
     let client: String?
     let label: String?
+    let text: String?
 }
 
 func colorForClient(_ client: String) -> NSColor {
@@ -49,12 +50,18 @@ final class OverlayView: NSView {
     private let pillLayer = CALayer()
     private let pillText = CATextLayer()
     private let highlightLayer = CAShapeLayer()
+    private let hudLayer = CALayer()
+    private let hudText = CATextLayer()
+    private let originOffset: CGPoint
+    private let mainScreenWidth: CGFloat
     private var fadeTimer: Timer?
     private var initialized = false
 
     override var isFlipped: Bool { true }
 
-    override init(frame frameRect: NSRect) {
+    init(frame frameRect: NSRect, originOffset: CGPoint, mainScreenWidth: CGFloat) {
+        self.originOffset = originOffset
+        self.mainScreenWidth = mainScreenWidth
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
@@ -112,6 +119,25 @@ final class OverlayView: NSView {
         cursorContainer.addSublayer(arrowLayer)
         cursorContainer.addSublayer(pillLayer)
         root.addSublayer(cursorContainer)
+
+        // Live Skydive-style floating status HUD pill at top-center of main display
+        hudLayer.backgroundColor = NSColor(red: 0.05, green: 0.05, blue: 0.10, alpha: 0.88).cgColor
+        hudLayer.borderColor = colorForClient("antigravity").withAlphaComponent(0.75).cgColor
+        hudLayer.borderWidth = 1.2
+        hudLayer.cornerRadius = 14
+        hudLayer.shadowColor = NSColor.black.cgColor
+        hudLayer.shadowOpacity = 0.45
+        hudLayer.shadowRadius = 8
+        hudLayer.shadowOffset = CGSize(width: 0, height: 3)
+        hudLayer.opacity = 0.0
+
+        hudText.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        hudText.fontSize = 12
+        hudText.foregroundColor = NSColor(red: 0.96, green: 0.95, blue: 1.0, alpha: 1.0).cgColor
+        hudText.alignmentMode = .center
+        hudText.contentsScale = scale
+        hudLayer.addSublayer(hudText)
+        root.addSublayer(hudLayer)
     }
 
     private func updateBadge(client: String, label: String?) {
@@ -137,8 +163,13 @@ final class OverlayView: NSView {
             CATransaction.setAnimationDuration(0.35)
             self.cursorContainer.opacity = 0.0
             self.highlightLayer.opacity = 0.0
+            self.hudLayer.opacity = 0.0
             CATransaction.commit()
         }
+    }
+
+    private func toLocal(_ x: Double, _ y: Double) -> CGPoint {
+        CGPoint(x: CGFloat(x) - originOffset.x, y: CGFloat(y) - originOffset.y)
     }
 
     func handle(_ cmd: OverlayCmd) {
@@ -148,7 +179,39 @@ final class OverlayView: NSView {
             CATransaction.setAnimationDuration(0.2)
             cursorContainer.opacity = 0.0
             highlightLayer.opacity = 0.0
+            hudLayer.opacity = 0.0
             CATransaction.commit()
+            return
+        }
+
+        if cmd.cmd == "status" {
+            let text = cmd.text ?? ""
+            if text.isEmpty {
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(0.2)
+                hudLayer.opacity = 0.0
+                CATransaction.commit()
+                return
+            }
+            let color = colorForClient(client)
+            hudLayer.borderColor = color.withAlphaComponent(0.8).cgColor
+            hudText.string = text
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]
+            let sz = (text as NSString).size(withAttributes: attrs)
+            let w = ceil(sz.width) + 28
+            let h: CGFloat = 28
+            let hx = (-originOffset.x) + (mainScreenWidth - w) / 2.0
+            let hy = (-originOffset.y) + 38.0
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            hudLayer.frame = CGRect(x: hx, y: hy, width: w, height: h)
+            hudText.frame = CGRect(x: 0, y: 6, width: w, height: h - 8)
+            CATransaction.commit()
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.15)
+            hudLayer.opacity = 1.0
+            CATransaction.commit()
+            resetFadeTimer()
             return
         }
 
@@ -156,7 +219,8 @@ final class OverlayView: NSView {
             let color = colorForClient(client)
             highlightLayer.strokeColor = color.cgColor
             highlightLayer.fillColor = color.withAlphaComponent(0.16).cgColor
-            let rect = CGRect(x: x, y: y, width: max(w, 4), height: max(h, 4))
+            let pt = toLocal(x, y)
+            let rect = CGRect(x: pt.x, y: pt.y, width: max(w, 4), height: max(h, 4))
             highlightLayer.path = CGPath(roundedRect: rect, cornerWidth: 5, cornerHeight: 5, transform: nil)
             CATransaction.begin()
             CATransaction.setAnimationDuration(0.12)
@@ -167,7 +231,7 @@ final class OverlayView: NSView {
         }
 
         guard let x = cmd.x, let y = cmd.y else { return }
-        let pt = CGPoint(x: x, y: y)
+        let pt = toLocal(x, y)
         updateBadge(client: client, label: cmd.label)
 
         CATransaction.begin()
@@ -230,11 +294,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var overlayView: OverlayView?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard let screen = NSScreen.main else { exit(0) }
-        let frame = screen.frame
+        let screens = NSScreen.screens
+        guard let mainScreen = NSScreen.main ?? screens.first else { exit(0) }
+        // Span all connected monitors using the union frame in AppKit coordinates
+        var unionFrame = mainScreen.frame
+        for s in screens {
+            unionFrame = unionFrame.union(s.frame)
+        }
+        // Convert AppKit union origin to CG global top-left coordinates (main screen top-left is (0,0))
+        let mainTop = mainScreen.frame.origin.y + mainScreen.frame.size.height
+        let cgOriginX = unionFrame.origin.x - mainScreen.frame.origin.x
+        let cgOriginY = mainTop - (unionFrame.origin.y + unionFrame.size.height)
 
         let win = NSWindow(
-            contentRect: frame,
+            contentRect: unionFrame,
             styleMask: .borderless,
             backing: .buffered,
             defer: false
@@ -246,7 +319,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.level = .screenSaver
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
-        let view = OverlayView(frame: NSRect(origin: .zero, size: frame.size))
+        let view = OverlayView(
+            frame: NSRect(origin: .zero, size: unionFrame.size),
+            originOffset: CGPoint(x: cgOriginX, y: cgOriginY),
+            mainScreenWidth: mainScreen.frame.size.width
+        )
         win.contentView = view
         win.orderFrontRegardless()
 

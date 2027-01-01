@@ -552,3 +552,110 @@ async fn test_comprehensive_credential_redaction() {
     assert!(!args_str.contains("sk-proj-"));
     assert!(!res_str.contains("supersecrettokenvalue"));
 }
+
+#[tokio::test]
+async fn test_policy_allowlist_and_blocklist() {
+    let mut sb = Sandbox::new(true, vec![], vec![], vec![]);
+    sb.blocked_tools = vec!["system_*".into(), "computer_key".into()];
+    sb.blocked_apps = vec!["1Password".into(), "Keychain Access".into()];
+    sb.blocked_network = vec!["*.bank.com".into(), "evil.org".into()];
+    sb.blocked_commands = vec!["rm -rf /".into()];
+
+    // Tools
+    assert!(sb.check_tool("system_command").is_err());
+    assert!(sb.check_tool("computer_key").is_err());
+    assert!(sb.check_tool("computer_click").is_ok());
+
+    // Apps
+    assert!(sb.check_app("1Password").is_err());
+    assert!(sb.check_app("Keychain Access").is_err());
+    assert!(sb.check_app("Finder").is_ok());
+
+    // URLs / Sites
+    assert!(sb.check_url("file:///etc/passwd").is_err());
+    assert!(sb.check_url("chrome://settings").is_err());
+    assert!(sb.check_url("javascript:alert(1)").is_err());
+    assert!(sb.check_url("https://online.bank.com/login").is_err());
+    assert!(sb.check_url("https://github.com/ltpsoft").is_ok());
+
+    // Commands
+    assert!(sb.check_command("sudo rm -rf /").is_err());
+    assert!(sb.check_command("ls -la").is_ok());
+}
+
+#[tokio::test]
+async fn test_shared_sqlite_kill_switch_and_batch_and_som() {
+    use ja_agent_computer_use::audit::AuditStore;
+    use ja_agent_computer_use::platform::{A11yNode, Bounds};
+    use ja_agent_computer_use::safety::KillSwitch;
+    use ja_agent_computer_use::vision::som::{annotate_image, frame_diff_percent};
+    use std::sync::Arc;
+
+    // 1. Shared SQLite Kill Switch across two separate KillSwitch instances
+    let tmp = std::env::temp_dir().join(format!("ocu-ks-test-{}", uuid::Uuid::new_v4()));
+    let store = Arc::new(AuditStore::open(tmp.clone()).unwrap());
+    let ks_a = KillSwitch::new();
+    let ks_b = KillSwitch::new();
+    ks_a.attach_shared_store(store.clone());
+    ks_b.attach_shared_store(store.clone());
+
+    assert!(!ks_b.is_tripped());
+    ks_a.trip("Dashboard halt");
+    assert!(ks_b.is_tripped());
+    assert_eq!(ks_b.reason().as_deref(), Some("Dashboard halt"));
+    ks_a.reset();
+    assert!(!ks_b.is_tripped());
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    // 2. computer_batch & safety_policy tools
+    let batch_resp = send_rpc("tools/call", Some(serde_json::json!({
+        "name": "computer_batch",
+        "arguments": {
+            "actions": [
+                {"action": "wait", "ms": 1},
+                {"action": "wait", "ms": 1}
+            ],
+            "delay_ms": 0
+        }
+    }))).await;
+    let batch_body = tool_result_json(&batch_resp);
+    assert_eq!(batch_body["success"], true);
+    assert_eq!(batch_body["steps_executed"], 2);
+
+    let pol_resp = send_rpc("tools/call", Some(serde_json::json!({
+        "name": "safety_policy",
+        "arguments": {}
+    }))).await;
+    let pol_body = tool_result_json(&pol_resp);
+    assert!(pol_body.is_object());
+
+    // 3. Set-of-Marks annotation & frame diffing
+    let mut img_a = image::RgbaImage::from_pixel(320, 180, image::Rgba([20, 20, 30, 255]));
+    let mut png_a = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img_a.clone())
+        .write_to(&mut png_a, image::ImageFormat::Png)
+        .unwrap();
+
+    let tree = A11yNode {
+        ref_id: "e1".into(),
+        role: "AXButton".into(),
+        label: "Submit".into(),
+        value: None,
+        bounds: Bounds { x: 40, y: 40, w: 100, h: 40 },
+        enabled: true,
+        focused: false,
+        children: vec![],
+        actions: vec!["AXPress".into()],
+    };
+    let marks = annotate_image(&mut img_a, &tree, 320, 180, 20);
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].ref_id, "e1");
+
+    let mut png_b = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img_a)
+        .write_to(&mut png_b, image::ImageFormat::Png)
+        .unwrap();
+
+    assert_eq!(frame_diff_percent(png_a.get_ref(), png_a.get_ref()), Some(0.0));
+    assert!(frame_diff_percent(png_a.get_ref(), png_b.get_ref()).unwrap() > 0.0);
+}

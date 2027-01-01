@@ -73,12 +73,7 @@ pub async fn run_server(config: &Config) -> Result<()> {
         None
     };
 
-    let sandbox = Sandbox::new(
-        config.sandbox.enabled,
-        config.sandbox.allowed_paths.clone(),
-        config.sandbox.allowed_network.clone(),
-        config.sandbox.allowed_commands.clone(),
-    );
+    let sandbox = Sandbox::from_config(&config.sandbox);
 
     let confirmation_gate = ConfirmationGate::new(config.confirm.enabled);
     let rate_limiter = RateLimiter::new(
@@ -143,6 +138,7 @@ pub async fn run_server(config: &Config) -> Result<()> {
         match (AuditStore::open(data_dir.clone()), ensure_auth_token(&data_dir)) {
             (Ok(store), Ok(auth_token)) => {
                 let store = Arc::new(store);
+                kill_switch.attach_shared_store(store.clone());
                 tool_registry.set_audit_store(store.clone(), client_id.clone(), dashboard_url);
                 if config.audit.dashboard_enabled {
                     spawn_dashboard_server(

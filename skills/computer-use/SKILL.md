@@ -16,10 +16,12 @@ Use this skill when you need to inspect or control native desktop applications (
    - Call `a11y_tree` (with `depth: 5` or `6`) or `a11y_find` (`role`, `label`, or `text`) to locate buttons, inputs, menus, and windows.
    - Use `a11y_click` or `a11y_type` with the returned `ref_id` (`e1`, `e2`, …) whenever possible.
    - Use `system_windows` (`action: "list"` / `action: "focus"`) to switch apps or raise windows cleanly.
-3. **Vision fallback (when a11y is sparse or canvas-based):**
-   - Call `computer_screenshot` with `max_width: 1280` (strongly recommended on Retina/4K displays to save tokens) and optional `region`.
-   - Use `computer_click`, `computer_type`, `computer_key`, `computer_scroll`, and `computer_drag` with logical coordinates.
-4. **Safety & Emergency Kill Switch:**
-   - The user can **double-press `Escape` within 1 second** at any time to immediately trip the hardware kill switch and halt all desktop actions.
+3. **Vision fallback & fast multi-step workflows:**
+   - Call `computer_screenshot` with `max_width: 1280` (and optionally `annotate: true` for Set-of-Marks numbered `e1`/`e2` bounding boxes, or `display` for multi-monitor capture).
+   - Use **`computer_batch`** to chain multi-step actions (`click` → `type` → `key` → `wait`) in a single turn instead of multiple round-trips.
+   - Use **`computer_wait_change`** (`mode: "change"` or `"settle"`) instead of blind sleeps.
+4. **Safety, Policy & Emergency Kill Switch:**
+   - Call `safety_policy` to inspect active allowlists/blocklists (`blocked_apps`, `blocked_tools`, `blocked_network`, `blocked_commands`, `dry_run`).
+   - The user can **double-press `Escape` within 1 second** (or click **Emergency Halt** in `http://127.0.0.1:18766`) to immediately trip the shared kill switch across all agents.
    - If a tool reports `"Kill switch is active"`, stop immediately, check with the user, and only call `safety_kill_switch` (`action: "reset"`) once the user confirms.
-   - Use `audit_summary` or `audit_recent` to inspect recent actions, session stats, and the local Audit & Replay Dashboard URL (`http://127.0.0.1:18766`).
+   - Use `audit_summary` or `audit_recent` to inspect recent actions, token usage, LLM turn times, and the Audit & Replay Dashboard URL (`http://127.0.0.1:18766`).

@@ -386,7 +386,11 @@ impl AuditStore {
              );
              CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts DESC);
              CREATE INDEX IF NOT EXISTS idx_audit_tool ON audit_events(tool);
-             CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_events(session_id);",
+             CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_events(session_id);
+             CREATE TABLE IF NOT EXISTS shared_state (
+                key TEXT PRIMARY KEY,
+                val TEXT NOT NULL
+             );",
         )?;
 
         // Non-destructive schema migration for existing audit.db files
@@ -782,6 +786,40 @@ impl AuditStore {
             Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
             Err(_) => vec![],
         }
+    }
+
+    pub fn set_shared_kill_switch(&self, tripped: bool, reason: Option<&str>) {
+        let payload = serde_json::json!({ "tripped": tripped, "reason": reason }).to_string();
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "INSERT INTO shared_state(key, val) VALUES ('kill_switch', ?1)
+                 ON CONFLICT(key) DO UPDATE SET val = excluded.val",
+                params![payload],
+            );
+        }
+        self.broadcast_json(&serde_json::json!({
+            "type": "kill_switch",
+            "tripped": tripped,
+            "reason": reason
+        }));
+    }
+
+    pub fn get_shared_kill_switch(&self) -> Option<(bool, Option<String>)> {
+        let conn = self.conn.lock().ok()?;
+        let raw: String = conn
+            .query_row(
+                "SELECT val FROM shared_state WHERE key = 'kill_switch'",
+                [],
+                |r| r.get(0),
+            )
+            .ok()?;
+        let parsed: Value = serde_json::from_str(&raw).ok()?;
+        let tripped = parsed.get("tripped").and_then(|v| v.as_bool()).unwrap_or(false);
+        let reason = parsed
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        Some((tripped, reason))
     }
 
     pub fn clear(&self) {

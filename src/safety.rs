@@ -71,39 +71,208 @@ impl AuditLog {
     }
 }
 
-/// Sandbox — checks paths, commands, and network hosts against allowlists.
+/// Sandbox & Policy Engine — enforces allowlists (whitelists) and blocklists (blacklists)
+/// for tools/actions, apps, domains/URLs, commands, and paths, plus dry-run preview mode.
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Sandbox {
     pub enabled: bool,
+    pub dry_run: bool,
     pub allowed_paths: Vec<String>,
     pub allowed_network: Vec<String>,
+    pub blocked_network: Vec<String>,
     pub allowed_commands: Vec<String>,
+    pub blocked_commands: Vec<String>,
+    pub allowed_tools: Vec<String>,
+    pub blocked_tools: Vec<String>,
+    pub allowed_apps: Vec<String>,
+    pub blocked_apps: Vec<String>,
+}
+
+fn env_csv(var: &str) -> Vec<String> {
+    std::env::var(var)
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn matches_pattern(value: &str, pattern: &str) -> bool {
+    let v = value.to_lowercase();
+    let p = pattern.to_lowercase();
+    if let Some(prefix) = p.strip_suffix('*') {
+        v.starts_with(prefix)
+    } else if let Some(suffix) = p.strip_prefix('*') {
+        v.ends_with(suffix)
+    } else {
+        v == p
+    }
 }
 
 impl Sandbox {
-    pub fn new(enabled: bool, allowed_paths: Vec<String>, allowed_network: Vec<String>, allowed_commands: Vec<String>) -> Self {
-        Self { enabled, allowed_paths, allowed_network, allowed_commands }
+    pub fn new(
+        enabled: bool,
+        allowed_paths: Vec<String>,
+        allowed_network: Vec<String>,
+        allowed_commands: Vec<String>,
+    ) -> Self {
+        Self {
+            enabled,
+            dry_run: std::env::var("JA_COMPUTER_DRY_RUN")
+                .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false),
+            allowed_paths,
+            allowed_network,
+            blocked_network: env_csv("JA_COMPUTER_BLOCKED_DOMAINS"),
+            allowed_commands,
+            blocked_commands: vec![],
+            allowed_tools: env_csv("JA_COMPUTER_ALLOWED_TOOLS"),
+            blocked_tools: env_csv("JA_COMPUTER_BLOCKED_TOOLS"),
+            allowed_apps: env_csv("JA_COMPUTER_ALLOWED_APPS"),
+            blocked_apps: env_csv("JA_COMPUTER_BLOCKED_APPS"),
+        }
+    }
+
+    pub fn from_config(cfg: &crate::config::SandboxConfig) -> Self {
+        let mut s = Self::new(
+            cfg.enabled,
+            cfg.allowed_paths.clone(),
+            cfg.allowed_network.clone(),
+            cfg.allowed_commands.clone(),
+        );
+        if cfg.dry_run {
+            s.dry_run = true;
+        }
+        s.blocked_network.extend(cfg.blocked_network.clone());
+        s.blocked_commands.extend(cfg.blocked_commands.clone());
+        s.allowed_tools.extend(cfg.allowed_tools.clone());
+        s.blocked_tools.extend(cfg.blocked_tools.clone());
+        s.allowed_apps.extend(cfg.allowed_apps.clone());
+        s.blocked_apps.extend(cfg.blocked_apps.clone());
+        s
+    }
+
+    /// Check tool/action against blocklist (takes precedence) and allowlist.
+    pub fn check_tool(&self, tool: &str) -> Result<(), String> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.blocked_tools.iter().any(|p| matches_pattern(tool, p)) {
+            return Err(format!("Tool '{}' is blocked by policy (blocked_tools)", tool));
+        }
+        if !self.allowed_tools.is_empty()
+            && !self.allowed_tools.iter().any(|p| matches_pattern(tool, p))
+        {
+            return Err(format!("Tool '{}' is not in allowed_tools policy", tool));
+        }
+        Ok(())
+    }
+
+    /// Check active/target desktop application against blocklist and allowlist.
+    pub fn check_app(&self, app_name: &str) -> Result<(), String> {
+        if !self.enabled || app_name.trim().is_empty() {
+            return Ok(());
+        }
+        let lower = app_name.to_lowercase();
+        if self
+            .blocked_apps
+            .iter()
+            .any(|b| lower.contains(&b.to_lowercase()) || matches_pattern(app_name, b))
+        {
+            return Err(format!(
+                "Application '{}' is blocked by policy (blocked_apps)",
+                app_name
+            ));
+        }
+        if !self.allowed_apps.is_empty()
+            && !self
+                .allowed_apps
+                .iter()
+                .any(|a| lower.contains(&a.to_lowercase()) || matches_pattern(app_name, a))
+        {
+            return Err(format!(
+                "Application '{}' is not in allowed_apps policy",
+                app_name
+            ));
+        }
+        Ok(())
     }
 
     pub fn check_command(&self, command: &str) -> Result<(), String> {
-        if !self.enabled || self.allowed_commands.is_empty() {
+        if !self.enabled {
+            return Ok(());
+        }
+        let cmd_lower = command.to_lowercase();
+        if let Some(blocked) = self
+            .blocked_commands
+            .iter()
+            .find(|b| cmd_lower.contains(&b.to_lowercase()))
+        {
+            return Err(format!(
+                "Command matches blocked pattern '{}' in blocked_commands policy",
+                blocked
+            ));
+        }
+        if self.allowed_commands.is_empty() {
             return Ok(());
         }
         let cmd_name = command.split_whitespace().next().unwrap_or("");
-        if self.allowed_commands.iter().any(|a| cmd_name == a || command.starts_with(a)) {
+        if self
+            .allowed_commands
+            .iter()
+            .any(|a| cmd_name == a || command.starts_with(a))
+        {
             return Ok(());
         }
         Err(format!("Command '{}' is not in the allowed commands list", cmd_name))
     }
 
+    pub fn check_url(&self, url: &str) -> Result<(), String> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let lower = url.trim().to_lowercase();
+        for forbidden in ["file://", "chrome://", "javascript:", "data:", "about:"] {
+            if lower.starts_with(forbidden) {
+                return Err(format!("URL scheme '{}' is blocked by policy", forbidden));
+            }
+        }
+        // Extract host from http(s)://host[:port]/...
+        let rest = lower
+            .strip_prefix("https://")
+            .or_else(|| lower.strip_prefix("http://"))
+            .unwrap_or(&lower);
+        let host = rest
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("");
+        self.check_network(host)
+    }
+
     pub fn check_network(&self, host: &str) -> Result<(), String> {
-        if !self.enabled || self.allowed_network.is_empty() {
+        if !self.enabled || host.is_empty() {
+            return Ok(());
+        }
+        if self.blocked_network.iter().any(|pattern| {
+            if let Some(suffix) = pattern.strip_prefix("*.") {
+                host == suffix || host.ends_with(&format!(".{}", suffix))
+            } else {
+                host.eq_ignore_ascii_case(pattern)
+            }
+        }) {
+            return Err(format!("Host '{}' is blocked by policy (blocked_network)", host));
+        }
+        if self.allowed_network.is_empty() {
             return Ok(());
         }
         if self.allowed_network.iter().any(|pattern| {
-            if pattern.starts_with("*.") {
-                host.ends_with(&pattern[1..])
+            if let Some(suffix) = pattern.strip_prefix("*.") {
+                host == suffix || host.ends_with(&format!(".{}", suffix))
             } else {
-                host == pattern.as_str()
+                host.eq_ignore_ascii_case(pattern)
             }
         }) {
             return Ok(());
@@ -238,9 +407,12 @@ impl ConfirmationGate {
 
 /// Emergency hardware/software kill switch (inspired by OpenAI Skydive's double-Esc halt).
 /// When tripped, all mutating/desktop-control tool calls are immediately rejected until reset.
+/// Optionally backed by a shared SQLite `AuditStore` so halting in one IDE or the Dashboard
+/// immediately halts ALL running agent processes on the same host.
 pub struct KillSwitch {
     tripped: AtomicBool,
     reason: std::sync::Mutex<Option<String>>,
+    shared_store: std::sync::Mutex<Option<Arc<crate::audit::AuditStore>>>,
 }
 
 impl KillSwitch {
@@ -248,11 +420,28 @@ impl KillSwitch {
         Self {
             tripped: AtomicBool::new(false),
             reason: std::sync::Mutex::new(None),
+            shared_store: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub fn attach_shared_store(&self, store: Arc<crate::audit::AuditStore>) {
+        if let Ok(mut guard) = self.shared_store.lock() {
+            *guard = Some(store);
         }
     }
 
     pub fn is_tripped(&self) -> bool {
-        self.tripped.load(Ordering::SeqCst)
+        if self.tripped.load(Ordering::SeqCst) {
+            return true;
+        }
+        if let Ok(guard) = self.shared_store.lock() {
+            if let Some(ref store) = *guard {
+                if let Some((tripped, _)) = store.get_shared_kill_switch() {
+                    return tripped;
+                }
+            }
+        }
+        false
     }
 
     pub fn trip(&self, reason: impl Into<String>) {
@@ -261,6 +450,11 @@ impl KillSwitch {
             *guard = Some(msg.clone());
         }
         self.tripped.store(true, Ordering::SeqCst);
+        if let Ok(guard) = self.shared_store.lock() {
+            if let Some(ref store) = *guard {
+                store.set_shared_kill_switch(true, Some(&msg));
+            }
+        }
         warn!("EMERGENCY KILL SWITCH TRIPPED: {}", msg);
     }
 
@@ -269,11 +463,26 @@ impl KillSwitch {
         if let Ok(mut guard) = self.reason.lock() {
             *guard = None;
         }
+        if let Ok(guard) = self.shared_store.lock() {
+            if let Some(ref store) = *guard {
+                store.set_shared_kill_switch(false, None);
+            }
+        }
         info!("Kill switch reset");
     }
 
     pub fn reason(&self) -> Option<String> {
-        self.reason.lock().ok().and_then(|g| g.clone())
+        if let Some(local) = self.reason.lock().ok().and_then(|g| g.clone()) {
+            return Some(local);
+        }
+        if let Ok(guard) = self.shared_store.lock() {
+            if let Some(ref store) = *guard {
+                if let Some((true, reason)) = store.get_shared_kill_switch() {
+                    return reason;
+                }
+            }
+        }
+        None
     }
 
     pub fn check(&self) -> Result<(), String> {

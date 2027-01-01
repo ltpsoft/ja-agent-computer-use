@@ -116,9 +116,26 @@ pub struct DisplayConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxConfig {
     pub enabled: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
     pub allowed_paths: Vec<String>,
+    #[serde(default)]
     pub allowed_network: Vec<String>,
+    #[serde(default)]
+    pub blocked_network: Vec<String>,
+    #[serde(default)]
     pub allowed_commands: Vec<String>,
+    #[serde(default)]
+    pub blocked_commands: Vec<String>,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub blocked_tools: Vec<String>,
+    #[serde(default)]
+    pub allowed_apps: Vec<String>,
+    #[serde(default)]
+    pub blocked_apps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,9 +160,25 @@ impl Default for Config {
             display: DisplayConfig { number: 0 },
             sandbox: SandboxConfig {
                 enabled: true,
+                dry_run: false,
                 allowed_paths: vec![],
                 allowed_network: vec![],
+                blocked_network: vec![],
                 allowed_commands: vec![],
+                blocked_commands: vec![
+                    "rm -rf /".into(),
+                    "mkfs".into(),
+                    "shutdown".into(),
+                    "reboot".into(),
+                ],
+                allowed_tools: vec![],
+                blocked_tools: vec![],
+                allowed_apps: vec![],
+                blocked_apps: vec![
+                    "1Password".into(),
+                    "Keychain Access".into(),
+                    "Bitwarden".into(),
+                ],
             },
             vision: VisionConfig {
                 enabled: false,

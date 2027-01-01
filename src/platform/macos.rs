@@ -520,6 +520,14 @@ impl OverlayBridge {
             "client": self.client,
         }));
     }
+
+    fn set_status(&self, text: Option<&str>) {
+        self.send(serde_json::json!({
+            "cmd": "status",
+            "text": text.unwrap_or(""),
+            "client": self.client,
+        }));
+    }
 }
 
 pub struct MacOSBackend {
@@ -801,14 +809,21 @@ impl MacOSBackend {
 #[async_trait::async_trait]
 impl ScreenCapture for MacOSBackend {
     async fn capture_screen(&self, region: Option<Rect>) -> Result<Vec<u8>> {
+        self.capture_display(None, region).await
+    }
+
+    async fn capture_display(&self, display: Option<u32>, region: Option<Rect>) -> Result<Vec<u8>> {
         // On macOS 14/15/26, `screencapture` internally uses ScreenCaptureKit (unlike deprecated
         // CGDisplayCreateImage which fails on macOS 15+ Sequoia/Tahoe) and respects logical point
-        // coordinates for `-R`. Use a UUID filename so concurrent captures never collide.
+        // coordinates for `-R` and 1-based monitor index for `-D`.
         let file = std::env::temp_dir().join(format!("ocu-cap-{}.png", uuid::Uuid::new_v4()));
         let file_str = file.to_string_lossy().to_string();
 
         let mut cmd = tokio::process::Command::new("screencapture");
         cmd.arg("-x").arg("-t").arg("png");
+        if let Some(d) = display.filter(|&d| d > 0) {
+            cmd.arg("-D").arg(d.to_string());
+        }
         if let Some(r) = region {
             cmd.arg("-R")
                 .arg(format!("{},{},{},{}", r.x, r.y, r.width, r.height));
@@ -1478,5 +1493,23 @@ impl SystemTools for MacOSBackend {
             input_control: accessibility,
             details,
         })
+    }
+
+    async fn active_app_name(&self) -> Result<String> {
+        let app = Self::get_focused_app_element()?;
+        let name = unsafe { ax_attr_string(app.as_ptr(), "AXTitle") }.unwrap_or_default();
+        Ok(name)
+    }
+
+    fn set_overlay_status(&self, text: Option<&str>) {
+        self.overlay.set_status(text);
+    }
+
+    fn preview_overlay_action(&self, x: i32, y: i32, is_click: bool) {
+        if is_click {
+            self.overlay.click_at(x, y, Some("DRY RUN"));
+        } else {
+            self.overlay.move_to(x, y, Some("DRY RUN"));
+        }
     }
 }

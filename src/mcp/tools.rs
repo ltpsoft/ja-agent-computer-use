@@ -169,16 +169,46 @@ impl ToolRegistry {
         let severity = classify_severity(name, &args);
 
         // Emergency kill switch check (allow read-only meta/safety tools so user can inspect or reset)
-        if !matches!(name, "health_get" | "audit_recent" | "system_permissions" | "safety_kill_switch") {
+        if !matches!(name, "health_get" | "audit_recent" | "audit_summary" | "system_permissions" | "safety_kill_switch" | "safety_policy") {
             self.kill_switch.check().map_err(|e| anyhow::anyhow!("{}", e))?;
         }
 
-        // Sandbox checks
-        self.check_sandbox(name, &args)?;
+        // Policy Engine / Sandbox checks (tool allowlist/blocklist, command, URL, active app)
+        self.check_sandbox(name, &args).await?;
 
         // Confirmation gate
         if !self.confirmation_gate.confirm(name, &args, &severity).await {
             return Ok(serde_json::json!({ "cancelled": true, "reason": "User denied confirmation" }));
+        }
+
+        // Dry-run preview mode: animate overlay preview without injecting real input
+        let is_mutating_desktop = matches!(
+            name,
+            "computer_click"
+                | "computer_drag"
+                | "computer_type"
+                | "computer_key"
+                | "computer_scroll"
+                | "a11y_click"
+                | "a11y_type"
+        );
+        if self.sandbox.dry_run && is_mutating_desktop {
+            if let (Some(x), Some(y)) = (args.get("x").and_then(|v| v.as_i64()), args.get("y").and_then(|v| v.as_i64())) {
+                self.platform.preview_overlay_action(x as i32, y as i32, name == "computer_click");
+            }
+            self.platform.set_overlay_status(Some(&format!("DRY RUN · {} · Double-Esc to halt", name)));
+            return Ok(serde_json::json!({
+                "dry_run": true,
+                "would_execute": name,
+                "args": crate::audit::redact_json_value(&args),
+            }));
+        }
+
+        if is_mutating_desktop || name == "computer_batch" {
+            self.platform.set_overlay_status(Some(&format!(
+                "{} · {} · Double-Esc to halt",
+                self.client_name, name
+            )));
         }
 
         // Optional pre-action replay frame & target metadata for visual desktop actions
@@ -381,12 +411,53 @@ impl ToolRegistry {
         result
     }
 
-    fn check_sandbox(&self, name: &str, args: &Value) -> anyhow::Result<()> {
+    async fn check_sandbox(&self, name: &str, args: &Value) -> anyhow::Result<()> {
+        // 1. Tool/action allowlist & blocklist (always allow read-only safety inspection)
+        if !matches!(name, "health_get" | "safety_policy" | "safety_kill_switch" | "system_permissions") {
+            self.sandbox
+                .check_tool(name)
+                .map_err(|e| anyhow::anyhow!("Policy: {}", e))?;
+        }
+
+        // 2. Resource-specific checks
         match name {
             "system_command" => {
                 if let Some(cmd) = args["command"].as_str() {
-                    self.sandbox.check_command(cmd)
-                        .map_err(|e| anyhow::anyhow!("Sandbox: {}", e))?;
+                    self.sandbox
+                        .check_command(cmd)
+                        .map_err(|e| anyhow::anyhow!("Policy: {}", e))?;
+                }
+            }
+            "browser_open" => {
+                if let Some(url) = args["url"].as_str() {
+                    self.sandbox
+                        .check_url(url)
+                        .map_err(|e| anyhow::anyhow!("Policy: {}", e))?;
+                }
+            }
+            "system_windows" => {
+                if args["action"].as_str() == Some("focus") {
+                    if let Some(target) = args["window_id"].as_str() {
+                        self.sandbox
+                            .check_app(target)
+                            .map_err(|e| anyhow::anyhow!("Policy: {}", e))?;
+                    }
+                }
+            }
+            "computer_click"
+            | "computer_drag"
+            | "computer_type"
+            | "computer_key"
+            | "computer_scroll"
+            | "computer_batch"
+            | "a11y_click"
+            | "a11y_type" => {
+                if !self.sandbox.blocked_apps.is_empty() || !self.sandbox.allowed_apps.is_empty() {
+                    if let Ok(app) = self.platform.active_app_name().await {
+                        self.sandbox
+                            .check_app(&app)
+                            .map_err(|e| anyhow::anyhow!("Policy: {}", e))?;
+                    }
                 }
             }
             _ => {}
@@ -411,7 +482,7 @@ impl ToolRegistry {
 
         self.register(Tool {
             name: "computer_screenshot",
-            description: "Capture the current screen as a base64-encoded PNG image. Supports optional region, HiDPI scale, and max_width downscaling (recommended for Retina displays).",
+            description: "Capture the current screen as a base64-encoded PNG image. Supports multi-display (`display`), region, `max_width` downscaling, and Set-of-Marks accessibility overlays (`annotate: true`).",
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -424,9 +495,11 @@ impl ToolRegistry {
                             "height": {"type": "integer"}
                         }
                     },
-                    "display": {"type": "integer"},
+                    "display": {"type": "integer", "description": "1-based display index for multi-monitor capture (omit for main display)"},
                     "scale": {"type": "number", "description": "Scale factor for region coordinates (default: 1.0, logical points)"},
-                    "max_width": {"type": "integer", "description": "Optional max pixel width to downscale PNG (preserves aspect ratio; reduces VLM token cost on Retina/4K displays)"}
+                    "max_width": {"type": "integer", "description": "Optional max pixel width to downscale PNG (preserves aspect ratio; reduces VLM token cost on Retina/4K displays)"},
+                    "annotate": {"type": "boolean", "description": "Draw Set-of-Marks numbered a11y bounding boxes (e1, e2, ...) onto the screenshot for deterministic clicking"},
+                    "max_marks": {"type": "integer", "description": "Max interactive elements to annotate when annotate=true (default: 40)"}
                 }
             }),
             handler: Box::new(ComputerScreenshot),
@@ -536,6 +609,59 @@ impl ToolRegistry {
                 }
             }),
             handler: Box::new(ComputerWait),
+        });
+
+        self.register(Tool {
+            name: "computer_batch",
+            description: "Execute a sequence of desktop actions (click, mouse_move, type, key, scroll, drag, wait, a11y_click, a11y_type) in a single turn. Checks kill switch before every step.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["actions"],
+                "properties": {
+                    "actions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["action"],
+                            "properties": {
+                                "action": {"type": "string", "enum": ["click", "mouse_move", "type", "key", "scroll", "drag", "wait", "a11y_click", "a11y_type"]},
+                                "x": {"type": "integer"},
+                                "y": {"type": "integer"},
+                                "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                                "clicks": {"type": "integer"},
+                                "text": {"type": "string"},
+                                "keys": {"type": "array", "items": {"type": "string"}},
+                                "delta_x": {"type": "integer"},
+                                "delta_y": {"type": "integer"},
+                                "start_x": {"type": "integer"},
+                                "start_y": {"type": "integer"},
+                                "end_x": {"type": "integer"},
+                                "end_y": {"type": "integer"},
+                                "ref_id": {"type": "string"},
+                                "ms": {"type": "integer"}
+                            }
+                        }
+                    },
+                    "delay_ms": {"type": "integer", "description": "Optional delay in ms between actions (default: 40)"}
+                }
+            }),
+            handler: Box::new(ComputerBatch),
+        });
+
+        self.register(Tool {
+            name: "computer_wait_change",
+            description: "Wait for the screen to visually change (or settle) using lightweight frame diffing. Returns elapsed_ms and diff_percent.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "enum": ["change", "settle"], "default": "change"},
+                    "threshold_percent": {"type": "number", "description": "Pixel diff % threshold (default: 1.0)"},
+                    "timeout_ms": {"type": "integer", "description": "Max wait time in ms (default: 5000)"},
+                    "interval_ms": {"type": "integer", "description": "Poll interval in ms (default: 250)"},
+                    "region": {"type": "object"}
+                }
+            }),
+            handler: Box::new(ComputerWaitChange),
         });
 
         // ── Accessibility Tools ─────────────────────────────────
@@ -794,6 +920,13 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
+            name: "safety_policy",
+            description: "Inspect active allowlists (whitelists), blocklists (blacklists) for tools, apps, domains, commands, and dry-run status",
+            input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            handler: Box::new(SafetyPolicy),
+        });
+
+        self.register(Tool {
             name: "health_get",
             description: "Get server health status, including uptime, OS, permissions, kill switch, and audit stats",
             input_schema: serde_json::json!({ "type": "object", "properties": {} }),
@@ -834,6 +967,9 @@ impl ToolHandler for ComputerScreenshot {
     async fn call(&self, ctx: McpContext<'_>) -> anyhow::Result<Value> {
         let scale = ctx.args.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0);
         let max_width = ctx.args.get("max_width").and_then(|v| v.as_u64()).map(|w| w as u32);
+        let display = ctx.args.get("display").and_then(|v| v.as_u64()).map(|d| d as u32);
+        let annotate = ctx.args.get("annotate").and_then(|v| v.as_bool()).unwrap_or(false);
+        let max_marks = ctx.args.get("max_marks").and_then(|v| v.as_u64()).unwrap_or(40) as usize;
         let region = ctx.args.get("region").map(|r| platform::Rect {
             x: (r["x"].as_f64().unwrap_or(0.0) * scale) as i32,
             y: (r["y"].as_f64().unwrap_or(0.0) * scale) as i32,
@@ -841,18 +977,30 @@ impl ToolHandler for ComputerScreenshot {
             height: (r["height"].as_f64().unwrap_or(0.0) * scale) as u32,
         });
 
-        let mut png = ctx.platform.capture_screen(region).await?;
+        let mut png = ctx.platform.capture_display(display, region).await?;
 
-        if let Some(mw) = max_width.filter(|&w| w > 0) {
-            if let Ok(img) = image::load_from_memory(&png) {
-                if img.width() > mw {
-                    let ratio = mw as f64 / img.width() as f64;
-                    let new_h = ((img.height() as f64 * ratio).round() as u32).max(1);
-                    let resized = img.resize(mw, new_h, image::imageops::FilterType::Triangle);
-                    let mut out = std::io::Cursor::new(Vec::new());
-                    if resized.write_to(&mut out, image::ImageFormat::Png).is_ok() {
-                        png = out.into_inner();
+        if annotate || max_width.is_some() {
+            if let Ok(mut dyn_img) = image::load_from_memory(&png) {
+                if let Some(mw) = max_width.filter(|&w| w > 0) {
+                    if dyn_img.width() > mw {
+                        let ratio = mw as f64 / dyn_img.width() as f64;
+                        let new_h = ((dyn_img.height() as f64 * ratio).round() as u32).max(1);
+                        dyn_img = dyn_img.resize(mw, new_h, image::imageops::FilterType::Triangle);
                     }
+                }
+                if annotate {
+                    if let Ok(tree) = ctx.platform.get_tree(Some(6)).await {
+                        let di = ctx.platform.display_info().await.ok();
+                        let lw = di.as_ref().map(|d| d.logical_width).unwrap_or(dyn_img.width());
+                        let lh = di.as_ref().map(|d| d.logical_height).unwrap_or(dyn_img.height());
+                        let mut rgba = dyn_img.to_rgba8();
+                        let _marks = crate::vision::som::annotate_image(&mut rgba, &tree, lw, lh, max_marks);
+                        dyn_img = image::DynamicImage::ImageRgba8(rgba);
+                    }
+                }
+                let mut out = std::io::Cursor::new(Vec::new());
+                if dyn_img.write_to(&mut out, image::ImageFormat::Png).is_ok() {
+                    png = out.into_inner();
                 }
             }
         }
@@ -966,6 +1114,170 @@ impl ToolHandler for ComputerWait {
         let ms = ctx.args["ms"].as_i64().unwrap_or(1000) as u64;
         tokio::time::sleep(tokio::time::Duration::from_millis(ms)).await;
         Ok(serde_json::json!({"success": true, "action": "wait", "ms": ms}))
+    }
+}
+
+struct ComputerBatch;
+#[async_trait]
+impl ToolHandler for ComputerBatch {
+    async fn call(&self, ctx: McpContext<'_>) -> anyhow::Result<Value> {
+        let actions = ctx.args["actions"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("'actions' array is required"))?;
+        let delay_ms = ctx.args.get("delay_ms").and_then(|v| v.as_u64()).unwrap_or(40);
+        let dry_run = ctx.sandbox.map_or(false, |s| s.dry_run);
+        let mut completed = Vec::with_capacity(actions.len());
+
+        for (idx, step) in actions.iter().enumerate() {
+            // Check kill switch before every single step in the batch
+            ctx.kill_switch.check().map_err(|e| anyhow::anyhow!("{}", e))?;
+
+            let act = step["action"].as_str().unwrap_or("");
+            if dry_run {
+                if let (Some(x), Some(y)) = (step.get("x").and_then(|v| v.as_i64()), step.get("y").and_then(|v| v.as_i64())) {
+                    ctx.platform.preview_overlay_action(x as i32, y as i32, act == "click");
+                }
+                completed.push(serde_json::json!({"step": idx, "action": act, "dry_run": true}));
+                continue;
+            }
+
+            match act {
+                "click" => {
+                    let x = step["x"].as_i64().unwrap_or(0) as i32;
+                    let y = step["y"].as_i64().unwrap_or(0) as i32;
+                    let btn = match step["button"].as_str() {
+                        Some("right") => platform::MouseButton::Right,
+                        Some("middle") => platform::MouseButton::Middle,
+                        _ => platform::MouseButton::Left,
+                    };
+                    let clicks = step["clicks"].as_u64().unwrap_or(1) as u32;
+                    ctx.platform.mouse_click(x, y, btn, clicks).await?;
+                }
+                "mouse_move" => {
+                    let x = step["x"].as_i64().unwrap_or(0) as i32;
+                    let y = step["y"].as_i64().unwrap_or(0) as i32;
+                    ctx.platform.mouse_move(x, y).await?;
+                }
+                "type" => {
+                    let text = step["text"].as_str().unwrap_or("");
+                    ctx.platform.type_text(text).await?;
+                }
+                "key" => {
+                    let keys: Vec<platform::Key> = step["keys"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|k| k.as_str())
+                                .map(|k| {
+                                    if k.len() == 1 {
+                                        platform::Key::Char(k.chars().next().unwrap())
+                                    } else {
+                                        platform::Key::Named(k.to_string())
+                                    }
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    ctx.platform.key_press(&keys, None).await?;
+                }
+                "scroll" => {
+                    let x = step["x"].as_i64().unwrap_or(0) as i32;
+                    let y = step["y"].as_i64().unwrap_or(0) as i32;
+                    let dx = step["delta_x"].as_i64().unwrap_or(0) as i32;
+                    let dy = step["delta_y"].as_i64().unwrap_or(0) as i32;
+                    ctx.platform.mouse_scroll(x, y, dx, dy).await?;
+                }
+                "drag" => {
+                    let sx = step["start_x"].as_i64().unwrap_or(0) as i32;
+                    let sy = step["start_y"].as_i64().unwrap_or(0) as i32;
+                    let ex = step["end_x"].as_i64().unwrap_or(0) as i32;
+                    let ey = step["end_y"].as_i64().unwrap_or(0) as i32;
+                    ctx.platform.mouse_drag((sx, sy), (ex, ey)).await?;
+                }
+                "wait" => {
+                    let ms = step["ms"].as_u64().unwrap_or(200);
+                    tokio::time::sleep(tokio::time::Duration::from_millis(ms)).await;
+                }
+                "a11y_click" => {
+                    let ref_id = step["ref_id"].as_str().unwrap_or("");
+                    ctx.platform.click_element(ref_id).await?;
+                }
+                "a11y_type" => {
+                    let ref_id = step["ref_id"].as_str().unwrap_or("");
+                    let text = step["text"].as_str().unwrap_or("");
+                    ctx.platform.type_into_element(ref_id, text).await?;
+                }
+                other => anyhow::bail!("Unsupported batch action at step {}: '{}'", idx, other),
+            }
+
+            completed.push(serde_json::json!({"step": idx, "action": act, "ok": true}));
+            if delay_ms > 0 && idx + 1 < actions.len() && act != "wait" {
+                tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
+            }
+        }
+
+        Ok(serde_json::json!({
+            "success": true,
+            "steps_executed": completed.len(),
+            "results": completed,
+        }))
+    }
+}
+
+struct ComputerWaitChange;
+#[async_trait]
+impl ToolHandler for ComputerWaitChange {
+    async fn call(&self, ctx: McpContext<'_>) -> anyhow::Result<Value> {
+        let mode = ctx.args.get("mode").and_then(|v| v.as_str()).unwrap_or("change");
+        let threshold = ctx.args.get("threshold_percent").and_then(|v| v.as_f64()).unwrap_or(1.0);
+        let timeout_ms = ctx.args.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(5000);
+        let interval_ms = ctx.args.get("interval_ms").and_then(|v| v.as_u64()).unwrap_or(250).max(50);
+        let region = ctx.args.get("region").map(|r| platform::Rect {
+            x: r["x"].as_i64().unwrap_or(0) as i32,
+            y: r["y"].as_i64().unwrap_or(0) as i32,
+            width: r["width"].as_i64().unwrap_or(0) as u32,
+            height: r["height"].as_i64().unwrap_or(0) as u32,
+        });
+
+        let start = std::time::Instant::now();
+        let mut prev = ctx.platform.capture_screen(region).await?;
+        let mut last_diff = 0.0;
+
+        while start.elapsed().as_millis() < timeout_ms as u128 {
+            tokio::time::sleep(tokio::time::Duration::from_millis(interval_ms)).await;
+            let cur = ctx.platform.capture_screen(region).await?;
+            let diff = crate::vision::som::frame_diff_percent(&prev, &cur).unwrap_or(0.0);
+            last_diff = diff;
+
+            if mode == "change" && diff >= threshold {
+                return Ok(serde_json::json!({
+                    "changed": true,
+                    "mode": mode,
+                    "diff_percent": diff,
+                    "elapsed_ms": start.elapsed().as_millis() as u64,
+                }));
+            }
+            if mode == "settle" && diff < threshold {
+                return Ok(serde_json::json!({
+                    "settled": true,
+                    "mode": mode,
+                    "diff_percent": diff,
+                    "elapsed_ms": start.elapsed().as_millis() as u64,
+                }));
+            }
+            if mode == "settle" {
+                prev = cur;
+            }
+        }
+
+        Ok(serde_json::json!({
+            "changed": false,
+            "settled": false,
+            "timed_out": true,
+            "mode": mode,
+            "diff_percent": last_diff,
+            "elapsed_ms": start.elapsed().as_millis() as u64,
+        }))
     }
 }
 
@@ -1273,6 +1585,18 @@ impl ToolHandler for SafetyKillSwitch {
                 }))
             }
             _ => Err(anyhow::anyhow!("Unknown kill_switch action: {}", action)),
+        }
+    }
+}
+
+struct SafetyPolicy;
+#[async_trait]
+impl ToolHandler for SafetyPolicy {
+    async fn call(&self, ctx: McpContext<'_>) -> anyhow::Result<Value> {
+        if let Some(sb) = ctx.sandbox {
+            Ok(serde_json::to_value(sb)?)
+        } else {
+            Ok(serde_json::json!({ "enabled": false }))
         }
     }
 }

@@ -1,3 +1,5 @@
+pub mod som;
+
 use anyhow::Result;
 use serde_json::Value;
 

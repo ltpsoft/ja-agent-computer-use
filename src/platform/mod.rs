@@ -124,6 +124,14 @@ pub trait SystemTools: Send + Sync {
             details: vec![],
         })
     }
+    /// Return the currently focused/frontmost application name (for app allowlist/blocklist policy).
+    async fn active_app_name(&self) -> Result<String> {
+        Ok(String::new())
+    }
+    /// Optional status HUD message on the desktop overlay (no-op on platforms without overlay).
+    fn set_overlay_status(&self, _text: Option<&str>) {}
+    /// Optional dry-run cursor preview on the desktop overlay (no-op on platforms without overlay).
+    fn preview_overlay_action(&self, _x: i32, _y: i32, _is_click: bool) {}
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -137,6 +145,10 @@ pub struct CommandResult {
 #[async_trait::async_trait]
 pub trait ScreenCapture: Send + Sync {
     async fn capture_screen(&self, region: Option<Rect>) -> Result<Vec<u8>>;
+    async fn capture_display(&self, display: Option<u32>, region: Option<Rect>) -> Result<Vec<u8>> {
+        let _ = display;
+        self.capture_screen(region).await
+    }
     async fn display_size(&self) -> Result<(u32, u32)>;
     async fn display_info(&self) -> Result<DisplayInfo> {
         let (w, h) = self.display_size().await?;
@@ -250,6 +262,17 @@ impl ScreenCapture for Platform {
             Self::Windows(b) => b.capture_screen(region).await,
             #[cfg(target_os = "linux")]
             Self::Linux(b) => b.capture_screen(region).await,
+        }
+    }
+
+    async fn capture_display(&self, display: Option<u32>, region: Option<Rect>) -> Result<Vec<u8>> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::MacOS(b) => b.capture_display(display, region).await,
+            #[cfg(target_os = "windows")]
+            Self::Windows(b) => b.capture_display(display, region).await,
+            #[cfg(target_os = "linux")]
+            Self::Linux(b) => b.capture_display(display, region).await,
         }
     }
 
@@ -468,6 +491,39 @@ impl SystemTools for Platform {
             Self::Windows(b) => b.check_permissions().await,
             #[cfg(target_os = "linux")]
             Self::Linux(b) => b.check_permissions().await,
+        }
+    }
+
+    async fn active_app_name(&self) -> Result<String> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::MacOS(b) => b.active_app_name().await,
+            #[cfg(target_os = "windows")]
+            Self::Windows(b) => b.active_app_name().await,
+            #[cfg(target_os = "linux")]
+            Self::Linux(b) => b.active_app_name().await,
+        }
+    }
+
+    fn set_overlay_status(&self, text: Option<&str>) {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::MacOS(b) => b.set_overlay_status(text),
+            #[cfg(target_os = "windows")]
+            Self::Windows(b) => b.set_overlay_status(text),
+            #[cfg(target_os = "linux")]
+            Self::Linux(b) => b.set_overlay_status(text),
+        }
+    }
+
+    fn preview_overlay_action(&self, x: i32, y: i32, is_click: bool) {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::MacOS(b) => b.preview_overlay_action(x, y, is_click),
+            #[cfg(target_os = "windows")]
+            Self::Windows(b) => b.preview_overlay_action(x, y, is_click),
+            #[cfg(target_os = "linux")]
+            Self::Linux(b) => b.preview_overlay_action(x, y, is_click),
         }
     }
 }
