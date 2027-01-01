@@ -305,6 +305,8 @@
         <option value="computer_key">computer_key</option>
         <option value="computer_scroll">computer_scroll</option>
         <option value="computer_drag">computer_drag</option>
+        <option value="computer_batch">computer_batch</option>
+        <option value="computer_wait_change">computer_wait_change</option>
         <option value="a11y_tree">a11y_tree</option>
         <option value="a11y_find">a11y_find</option>
         <option value="a11y_click">a11y_click</option>
@@ -561,7 +563,7 @@
     };
 
     const ACTION_TOOLS = new Set([
-      "computer_click", "computer_drag", "computer_type", "computer_key", "computer_scroll",
+      "computer_click", "computer_drag", "computer_type", "computer_key", "computer_scroll", "computer_batch",
       "a11y_click", "a11y_type", "system_windows",
     ]);
 
@@ -654,6 +656,9 @@
         hudHtml = `Scroll dx=${esc(params.delta_x ?? 0)}, dy=${esc(params.delta_y ?? 0)}`;
       } else if (ev.tool === "computer_drag") {
         hudHtml = `Drag (${esc(params.start_x)}, ${esc(params.start_y)}) → (${esc(params.end_x)}, ${esc(params.end_y)})`;
+      } else if (ev.tool === "computer_batch") {
+        const count = Array.isArray(params.actions) ? params.actions.length : 0;
+        hudHtml = item.phase === "result" ? `Batch (${count} steps) — after` : `Batch (${count} steps)`;
       }
       if (hudHtml) { hud.innerHTML = hudHtml; hud.classList.add("show"); } else { hud.classList.remove("show"); }
 

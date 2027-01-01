@@ -219,6 +219,7 @@ impl ToolRegistry {
                 | "computer_type"
                 | "computer_key"
                 | "computer_scroll"
+                | "computer_batch"
                 | "a11y_click"
                 | "a11y_type"
         );
@@ -262,6 +263,15 @@ impl ToolRegistry {
             } else if let (Some(x), Some(y)) = (args.get("end_x").and_then(|v| v.as_i64()), args.get("end_y").and_then(|v| v.as_i64())) {
                 replay_meta["x"] = serde_json::json!(x);
                 replay_meta["y"] = serde_json::json!(y);
+            } else if let Some(actions) = args.get("actions").and_then(|v| v.as_array()) {
+                // For computer_batch, record the first click/move coordinate for replay cursor overlay
+                for step in actions {
+                    if let (Some(x), Some(y)) = (step.get("x").and_then(|v| v.as_i64()), step.get("y").and_then(|v| v.as_i64())) {
+                        replay_meta["x"] = serde_json::json!(x);
+                        replay_meta["y"] = serde_json::json!(y);
+                        break;
+                    }
+                }
             } else if let Some(ref_id) = args.get("ref_id").and_then(|v| v.as_str()) {
                 replay_meta["ref"] = serde_json::json!(ref_id);
                 if let Ok(info) = self.platform.get_element_info(ref_id).await {
