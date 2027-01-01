@@ -1,11 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use base64::Engine;
 use rand::RngCore;
+use regex::Regex;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,19 +16,84 @@ use tracing::warn;
 const SENSITIVE_KEY_SUBSTRINGS: &[&str] = &[
     "password",
     "passwd",
+    "passcode",
     "secret",
     "token",
     "cookie",
     "authorization",
     "api_key",
     "apikey",
-    "session",
+    "access_key",
+    "private_key",
+    "ssh_key",
+    "client_secret",
+    "session_id",
     "csrf",
     "xsrf",
-    "auth",
     "credential",
-    "private_key",
+    "bearer",
+    "jwt",
+    "otp",
+    "totp",
 ];
+
+/// Returns true if a UI element's role or label indicates a password/secret input.
+pub fn is_sensitive_field(role: &str, label: &str) -> bool {
+    let r = role.to_lowercase();
+    let l = label.to_lowercase();
+    r.contains("securetext")
+        || r.contains("password")
+        || SENSITIVE_KEY_SUBSTRINGS
+            .iter()
+            .any(|k| l.contains(k) || l.contains(&k.replace('_', " ")))
+}
+
+struct RedactPatterns {
+    pem: Regex,
+    url_creds: Regex,
+    url_query: Regex,
+    bearer_basic: Regex,
+    provider_tokens: Regex,
+    kv_assign: Regex,
+    cli_flags: Regex,
+    curl_user: Regex,
+}
+
+fn redact_patterns() -> &'static RedactPatterns {
+    static PATTERNS: OnceLock<RedactPatterns> = OnceLock::new();
+    PATTERNS.get_or_init(|| RedactPatterns {
+        pem: Regex::new(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        )
+        .unwrap(),
+        url_creds: Regex::new(
+            r"(?i)\b((?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?|amqp|ftp|sftp)://)([^:\s/@]+:[^@\s/]+)@",
+        )
+        .unwrap(),
+        url_query: Regex::new(
+            r#"(?i)([?&](?:api[_-]?key|token|access[_-]?token|refresh[_-]?token|secret|password|passwd|auth|sig|signature|code|jwt|session[_-]?id|key|client[_-]?secret)=)[^&\s"'#]+"#,
+        )
+        .unwrap(),
+        bearer_basic: Regex::new(
+            r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}",
+        )
+        .unwrap(),
+        provider_tokens: Regex::new(
+            r"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{20,}|rpa_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b",
+        )
+        .unwrap(),
+        kv_assign: Regex::new(
+            r#"(?i)\b([A-Z0-9_]*(?:PASSWORD|PASSWD|PASSCODE|SECRET|API[_-]?KEY|TOKEN|AUTHORIZATION|CREDENTIAL|COOKIE|PRIVATE[_-]?KEY|ACCESS[_-]?KEY|CLIENT[_-]?SECRET)[A-Z0-9_]*)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)"#,
+        )
+        .unwrap(),
+        cli_flags: Regex::new(
+            r#"(?i)(--?(?:password|passwd|pass|token|api-key|apikey|secret|auth-token|client-secret)(?:=|\s+))(?:"[^"]*"|'[^']*'|[^\s]+)"#,
+        )
+        .unwrap(),
+        curl_user: Regex::new(r#"(?i)(\bcurl\b[^\n]*?\s(?:-u|--user)\s+)(?:"[^"]*"|'[^']*'|[^\s]+)"#)
+            .unwrap(),
+    })
+}
 
 /// Default data directory: `~/.ja-agent-computer-use` (or `JA_COMPUTER_DATA_DIR`).
 pub fn default_data_dir() -> PathBuf {
@@ -92,39 +158,22 @@ pub fn ensure_auth_token(data_dir: &Path) -> Result<String> {
     Ok(tok)
 }
 
-/// Redact common secret tokens and `key=value` secret assignments from text.
+/// Redact PEM private keys, provider API keys, JWTs, Bearer/Basic auth, URL credentials,
+/// secret query params, env/key-value assignments, and CLI secret flags from text.
 pub fn redact_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for token in input.split_inclusive(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'')) {
-        let trimmed = token.trim_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | '{' | '}' | '(' | ')'));
-        let looks_like_secret = trimmed.starts_with("sk-") && trimmed.len() >= 20
-            || trimmed.starts_with("ghp_") && trimmed.len() >= 24
-            || trimmed.starts_with("github_pat_") && trimmed.len() >= 24
-            || trimmed.starts_with("xoxb-") && trimmed.len() >= 20
-            || trimmed.starts_with("xoxp-") && trimmed.len() >= 20
-            || trimmed.starts_with("AKIA") && trimmed.len() == 20
-            || (trimmed.starts_with("eyJ") && trimmed.matches('.').count() == 2 && trimmed.len() >= 30);
-
-        if looks_like_secret {
-            out.push_str(&token.replace(trimmed, "[REDACTED]"));
-        } else if let Some((k, _v)) = trimmed.split_once('=').or_else(|| trimmed.split_once(':')) {
-            let kl = k.trim().to_lowercase();
-            if SENSITIVE_KEY_SUBSTRINGS.iter().any(|s| kl == *s || kl.ends_with(s)) && trimmed.len() > k.len() + 3 {
-                out.push_str(k);
-                out.push_str("=[REDACTED]");
-                if let Some(last) = token.chars().last() {
-                    if last.is_whitespace() || matches!(last, ',' | ';') {
-                        out.push(last);
-                    }
-                }
-            } else {
-                out.push_str(token);
-            }
-        } else {
-            out.push_str(token);
-        }
+    if input.is_empty() {
+        return String::new();
     }
-    out
+    let p = redact_patterns();
+    let s = p.pem.replace_all(input, "[REDACTED_PRIVATE_KEY]");
+    let s = p.url_creds.replace_all(&s, "${1}[REDACTED]@");
+    let s = p.url_query.replace_all(&s, "${1}[REDACTED]");
+    let s = p.bearer_basic.replace_all(&s, "${1} [REDACTED]");
+    let s = p.provider_tokens.replace_all(&s, "[REDACTED]");
+    let s = p.curl_user.replace_all(&s, "${1}[REDACTED]");
+    let s = p.cli_flags.replace_all(&s, "${1}[REDACTED]");
+    let s = p.kv_assign.replace_all(&s, "${1}${2}[REDACTED]");
+    s.into_owned()
 }
 
 /// Recursively redact sensitive keys and secret patterns in JSON values.

@@ -52,8 +52,8 @@ impl AuditLog {
             id,
             session_id: session_id.to_string(),
             tool: tool.to_string(),
-            args: args.clone(),
-            result: result.clone(),
+            args: crate::audit::redact_json_value(args),
+            result: crate::audit::redact_json_value(result),
             duration_ms,
             timestamp,
         };

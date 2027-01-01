@@ -1432,6 +1432,7 @@ dependencies = [
  "image",
  "llama-cpp-2",
  "rand 0.8.6",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",

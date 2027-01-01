@@ -189,7 +189,26 @@ impl ToolRegistry {
                 | "a11y_click"
                 | "a11y_type"
         );
+        // Detect sensitive password/secure fields on a11y_type so we redact typed text AND skip screenshots
+        let mut is_password_action = false;
+        let mut audit_args = args.clone();
+        if name == "a11y_type" {
+            if let Some(ref_id) = args.get("ref_id").and_then(|v| v.as_str()) {
+                if let Ok(info) = self.platform.get_element_info(ref_id).await {
+                    if crate::audit::is_sensitive_field(&info.role, &info.label) {
+                        is_password_action = true;
+                        if let Some(obj) = audit_args.as_object_mut() {
+                            if obj.contains_key("text") {
+                                obj.insert("text".into(), serde_json::json!("[REDACTED_PASSWORD]"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let capture_replay = is_visual_action
+            && !is_password_action
             && self
                 .audit_store
                 .as_ref()
@@ -258,13 +277,13 @@ impl ToolRegistry {
             _ => result,
         };
 
-        // In-memory audit log
+        // In-memory audit log (automatically redacted in AuditLog::record + password-field masked)
         let session_id = &self.session_id;
         match &result {
-            Ok(val) => { self.audit_log.record(session_id, name, &args, val, duration_ms).await; }
+            Ok(val) => { self.audit_log.record(session_id, name, &audit_args, val, duration_ms).await; }
             Err(e) => {
                 let err_val = serde_json::json!({ "error": e.to_string() });
-                self.audit_log.record(session_id, name, &args, &err_val, duration_ms).await;
+                self.audit_log.record(session_id, name, &audit_args, &err_val, duration_ms).await;
             }
         }
 
@@ -301,7 +320,7 @@ impl ToolRegistry {
                     session_id,
                     &self.client_name,
                     name,
-                    &args,
+                    &audit_args,
                     &summary,
                     &replay_meta,
                     status,

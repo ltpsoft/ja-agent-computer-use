@@ -479,3 +479,53 @@ async fn test_persistent_audit_store_and_redaction() {
     assert_eq!(store.stats().total, 0);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn test_comprehensive_credential_redaction() {
+    use ja_agent_computer_use::audit::{is_sensitive_field, redact_text};
+    use ja_agent_computer_use::safety::AuditLog;
+
+    let samples = [
+        ("sk-ant-api03-1234567890abcdef1234567890", "sk-ant-"),
+        ("ghp_1234567890abcdefghij1234567890abcd", "ghp_"),
+        ("AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+        ("AIzaSyD-1234567890abcdefghijklmnopqrstuv", "AIzaSyD"),
+        ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.sig1234567890abcdef", "eyJhbGci"),
+        ("postgres://admin:hunter2@db.example.com:5432/prod", "hunter2"),
+        ("https://api.example.com/cb?code=oauth_secret_99&api_key=mykey123", "mykey123"),
+        ("curl -u root:topsecret https://example.com", "topsecret"),
+        ("mysql --password=dbpass123 -h localhost", "dbpass123"),
+        ("export PGPASSWORD=supersecret && psql", "supersecret"),
+        ("-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----", "MIIEpAIBAAKCAQEA"),
+    ];
+
+    for (input, secret) in samples {
+        let out = redact_text(input);
+        assert!(
+            !out.contains(secret),
+            "Secret '{}' leaked in redacted output: {}",
+            secret,
+            out
+        );
+    }
+
+    assert!(is_sensitive_field("AXSecureTextField", ""));
+    assert!(is_sensitive_field("AXTextField", "Enter Password"));
+    assert!(!is_sensitive_field("AXTextField", "Search"));
+
+    // Verify in-memory AuditLog (audit_recent) also redacts args & results
+    let mem = AuditLog::new(10);
+    mem.record(
+        "s1",
+        "system_command",
+        &serde_json::json!({"command": "export OPENAI_API_KEY=sk-proj-1234567890abcdefghijkl"}),
+        &serde_json::json!({"stdout": "Bearer supersecrettokenvalue123456"}),
+        5,
+    )
+    .await;
+    let recent = mem.recent(1).await;
+    let args_str = serde_json::to_string(&recent[0].args).unwrap();
+    let res_str = serde_json::to_string(&recent[0].result).unwrap();
+    assert!(!args_str.contains("sk-proj-"));
+    assert!(!res_str.contains("supersecrettokenvalue"));
+}
