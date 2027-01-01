@@ -484,10 +484,19 @@
       return div;
     }
 
+    async function apiFetch(url, opts = {}) {
+      const res = await fetch(url, opts);
+      if (res.status === 401) {
+        location.reload();
+        return null;
+      }
+      return res;
+    }
+
     async function loadStatus() {
       try {
-        const res = await fetch("/api/status");
-        if (!res.ok) return;
+        const res = await apiFetch("/api/status");
+        if (!res || !res.ok) return;
         const s = await res.json();
         const ok = Boolean(s.permissions && s.permissions.accessibility && s.permissions.screen_recording);
         document.getElementById("permDot").classList.toggle("ok", ok);
@@ -516,8 +525,8 @@
       if (tool) qs.set("tool", tool);
       if (status) qs.set("status", status);
 
-      const res = await fetch(`/api/audit?${qs}`);
-      if (!res.ok) return;
+      const res = await apiFetch(`/api/audit?${qs}`);
+      if (!res || !res.ok) return;
       const data = await res.json();
       document.getElementById("stTotal").textContent = data.stats.total;
       document.getElementById("stSessions").textContent = data.stats.sessions;
@@ -550,7 +559,7 @@
       }
     });
     document.getElementById("killBtn").addEventListener("click", async () => {
-      await fetch("/api/kill_switch", {
+      await apiFetch("/api/kill_switch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tripped: !killTripped }),
@@ -560,8 +569,8 @@
     document.getElementById("exportBtn").addEventListener("click", () => { window.location.href = "/api/export"; });
     document.getElementById("clearBtn").addEventListener("click", async () => {
       if (!confirm("Clear all audit history and saved replay frames?")) return;
-      await fetch("/api/clear", { method: "POST" });
-      await loadAudit();
+      const res = await apiFetch("/api/clear", { method: "POST" });
+      if (res && res.ok) await loadAudit();
     });
     for (const id of ["searchInput", "toolFilter", "statusFilter"]) {
       document.getElementById(id).addEventListener("input", loadAudit);

@@ -822,6 +822,43 @@ impl AuditStore {
         Some((tripped, reason))
     }
 
+    pub fn add_dashboard_session(&self, sid: &str) {
+        if let Ok(conn) = self.conn.lock() {
+            let key = format!("dash_sid:{}", sid);
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+                .to_string();
+            let _ = conn.execute(
+                "INSERT INTO shared_state(key, val) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET val = excluded.val",
+                params![key, ts],
+            );
+        }
+    }
+
+    pub fn has_dashboard_session(&self, sid: &str) -> bool {
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        let key = format!("dash_sid:{}", sid);
+        let Ok(val) = conn.query_row::<String, _, _>(
+            "SELECT val FROM shared_state WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        ) else {
+            return false;
+        };
+        let created: u64 = val.parse().unwrap_or(0);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        // Valid for 7 days
+        now.saturating_sub(created) < 7 * 86400
+    }
+
     pub fn clear(&self) {
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute("DELETE FROM audit_events", []);

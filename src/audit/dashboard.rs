@@ -92,15 +92,22 @@ impl DashboardState {
                 }
             }
         }
-        // 2. Check HttpOnly session cookie
+        // 2. Check HttpOnly session cookie (in-memory or persisted in SQLite across restarts)
         if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
             for part in cookie_hdr.split(';') {
                 if let Some((k, v)) = part.trim().split_once('=') {
                     if k.trim() == COOKIE_NAME {
+                        let sid = v.trim();
                         if let Ok(guard) = self.sessions.lock() {
-                            if guard.contains(v.trim()) {
+                            if guard.contains(sid) {
                                 return true;
                             }
+                        }
+                        if self.audit.has_dashboard_session(sid) {
+                            if let Ok(mut guard) = self.sessions.lock() {
+                                guard.insert(sid.to_string());
+                            }
+                            return true;
                         }
                     }
                 }
@@ -129,6 +136,7 @@ impl DashboardState {
         if let Ok(mut guard) = self.sessions.lock() {
             guard.insert(sid.clone());
         }
+        self.audit.add_dashboard_session(&sid);
         sid
     }
 }
