@@ -1520,6 +1520,18 @@ impl SystemTools for MacOSBackend {
         }
     }
 
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        unsafe {
+            let ev = CGEventCreate(std::ptr::null());
+            if ev.is_null() {
+                return None;
+            }
+            let pt = CGEventGetLocation(ev);
+            CFRelease(ev);
+            Some((pt.x.round() as i32, pt.y.round() as i32))
+        }
+    }
+
     fn set_overlay_status(&self, text: Option<&str>) {
         self.overlay.set_status(text);
     }

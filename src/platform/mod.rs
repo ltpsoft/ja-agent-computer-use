@@ -132,6 +132,11 @@ pub trait SystemTools: Send + Sync {
     async fn is_focused_element_sensitive(&self) -> bool {
         false
     }
+    /// Return the current OS mouse cursor logical position (x, y), if supported.
+    /// Used for human mouse takeover detection during multi-step batches.
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        None
+    }
     /// Optional status HUD message on the desktop overlay (no-op on platforms without overlay).
     fn set_overlay_status(&self, _text: Option<&str>) {}
     /// Optional dry-run cursor preview on the desktop overlay (no-op on platforms without overlay).
@@ -517,6 +522,17 @@ impl SystemTools for Platform {
             Self::Windows(b) => b.is_focused_element_sensitive().await,
             #[cfg(target_os = "linux")]
             Self::Linux(b) => b.is_focused_element_sensitive().await,
+        }
+    }
+
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::MacOS(b) => b.cursor_position(),
+            #[cfg(target_os = "windows")]
+            Self::Windows(b) => b.cursor_position(),
+            #[cfg(target_os = "linux")]
+            Self::Linux(b) => b.cursor_position(),
         }
     }
 

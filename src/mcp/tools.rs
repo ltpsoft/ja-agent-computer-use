@@ -227,6 +227,45 @@ impl ToolRegistry {
             return Err(e);
         }
 
+        // Optional focus lock (`expected_app`): abort immediately if frontmost app drifted
+        if let Some(expected) = args.get("expected_app").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            let actual = if active_app.is_empty() {
+                self.platform.active_app_name().await.unwrap_or_default()
+            } else {
+                active_app.clone()
+            };
+            if !actual.to_lowercase().contains(&expected.to_lowercase()) {
+                let msg = format!(
+                    "Focus mismatch: expected app '{}', but active app is '{}'. Aborting to prevent misclicks.",
+                    expected,
+                    if actual.is_empty() { "unknown" } else { &actual }
+                );
+                if let Some(ref store) = self.audit_store {
+                    let args_s = serde_json::to_string(&args).unwrap_or_default();
+                    let tok_in = crate::audit::estimate_text_tokens(name) + crate::audit::estimate_text_tokens(&args_s);
+                    store.record(
+                        &self.session_id,
+                        &self.client_name,
+                        name,
+                        &args,
+                        "",
+                        &serde_json::json!({ "blocked_by": "focus_lock", "expected_app": expected, "actual_app": actual }),
+                        "blocked",
+                        Some(&msg),
+                        0,
+                        0,
+                        tok_in,
+                        0,
+                        &actual,
+                        "",
+                        None,
+                        None,
+                    );
+                }
+                return Err(anyhow::anyhow!("{}", msg));
+            }
+        }
+
         // Confirmation gate
         if !self.confirmation_gate.confirm(name, &args, &severity).await {
             return Ok(serde_json::json!({ "cancelled": true, "reason": "User denied confirmation" }));
@@ -1084,8 +1123,14 @@ struct ComputerClick;
 #[async_trait]
 impl ToolHandler for ComputerClick {
     async fn call(&self, ctx: McpContext<'_>) -> anyhow::Result<Value> {
-        let x = ctx.args["x"].as_i64().unwrap_or(0) as i32;
-        let y = ctx.args["y"].as_i64().unwrap_or(0) as i32;
+        let rel = ctx.args.get("relative_to_app").and_then(|v| v.as_str());
+        let (x, y) = resolve_coords(
+            ctx.platform,
+            ctx.args["x"].as_i64().unwrap_or(0) as i32,
+            ctx.args["y"].as_i64().unwrap_or(0) as i32,
+            rel,
+        )
+        .await?;
         let button = match ctx.args["button"].as_str() {
             Some("right") => platform::MouseButton::Right,
             Some("middle") => platform::MouseButton::Middle,
@@ -1102,8 +1147,14 @@ struct ComputerMouseMove;
 #[async_trait]
 impl ToolHandler for ComputerMouseMove {
     async fn call(&self, ctx: McpContext<'_>) -> anyhow::Result<Value> {
-        let x = ctx.args["x"].as_i64().unwrap_or(0) as i32;
-        let y = ctx.args["y"].as_i64().unwrap_or(0) as i32;
+        let rel = ctx.args.get("relative_to_app").and_then(|v| v.as_str());
+        let (x, y) = resolve_coords(
+            ctx.platform,
+            ctx.args["x"].as_i64().unwrap_or(0) as i32,
+            ctx.args["y"].as_i64().unwrap_or(0) as i32,
+            rel,
+        )
+        .await?;
         ctx.platform.mouse_move(x, y).await?;
         Ok(serde_json::json!({"success": true, "action": "mouse_move", "x": x, "y": y}))
     }
@@ -1181,6 +1232,33 @@ impl ToolHandler for ComputerWait {
     }
 }
 
+/// Resolve `(x, y)` relative to a target application's live top-left window corner when
+/// `relative_to_app` is specified, aborting cleanly if the window is no longer visible.
+async fn resolve_coords(
+    platform: &Platform,
+    x: i32,
+    y: i32,
+    relative_to_app: Option<&str>,
+) -> anyhow::Result<(i32, i32)> {
+    let Some(app) = relative_to_app.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok((x, y));
+    };
+    let app_lower = app.to_lowercase();
+    let windows = platform.list_windows().await?;
+    let win = windows
+        .into_iter()
+        .find(|w| !w.minimized && w.app_name.to_lowercase().contains(&app_lower))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Window for app '{}' is not open or visible; aborting relative click ({}, {}) to prevent misclicks.",
+                app,
+                x,
+                y
+            )
+        })?;
+    Ok((win.bounds.x + x, win.bounds.y + y))
+}
+
 struct ComputerBatch;
 #[async_trait]
 impl ToolHandler for ComputerBatch {
@@ -1190,16 +1268,83 @@ impl ToolHandler for ComputerBatch {
             .ok_or_else(|| anyhow::anyhow!("'actions' array is required"))?;
         let delay_ms = ctx.args.get("delay_ms").and_then(|v| v.as_u64()).unwrap_or(40);
         let dry_run = ctx.sandbox.map_or(false, |s| s.is_dry_run());
+        let expected_app = ctx
+            .args
+            .get("expected_app")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let stop_on_app_change = ctx
+            .args
+            .get("stop_on_app_change")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(expected_app.is_some());
+        let yield_on_human_move = ctx
+            .args
+            .get("yield_on_human_move")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let relative_to_app_default = ctx
+            .args
+            .get("relative_to_app")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let initial_app = if let Some(ref exp) = expected_app {
+            Some(exp.clone())
+        } else if stop_on_app_change {
+            ctx.platform.active_app_name().await.ok().filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+
+        let mut last_agent_pos: Option<(i32, i32)> = None;
         let mut completed = Vec::with_capacity(actions.len());
 
         for (idx, step) in actions.iter().enumerate() {
-            // Check kill switch before every single step in the batch
+            // 1. Check kill switch before every single step in the batch
             ctx.kill_switch.check().map_err(|e| anyhow::anyhow!("{}", e))?;
 
+            // 2. Human mouse takeover detection: if the user moved the cursor >45px from our last position, yield!
+            if yield_on_human_move {
+                if let (Some((lx, ly)), Some((cx, cy))) = (last_agent_pos, ctx.platform.cursor_position()) {
+                    let dist = (((cx - lx) as f64).powi(2) + ((cy - ly) as f64).powi(2)).sqrt();
+                    if dist > 45.0 {
+                        ctx.platform.set_overlay_status(Some("Yielded to user (mouse moved)"));
+                        anyhow::bail!(
+                            "Human mouse movement detected ({:.0}px away from last agent target) before batch step {}; yielding control to user.",
+                            dist,
+                            idx
+                        );
+                    }
+                }
+            }
+
+            // 3. Per-step focus lock: abort immediately if frontmost app changed unexpectedly
+            if let Some(ref want_app) = initial_app {
+                let actual = ctx.platform.active_app_name().await.unwrap_or_default();
+                if !actual.is_empty() && !actual.to_lowercase().contains(&want_app.to_lowercase()) {
+                    ctx.platform.set_overlay_status(Some(&format!("Aborted: focus left {}", want_app)));
+                    anyhow::bail!(
+                        "Active app changed from '{}' to '{}' before batch step {}; aborting batch to prevent misclicks.",
+                        want_app,
+                        actual,
+                        idx
+                    );
+                }
+            }
+
             let act = step["action"].as_str().unwrap_or("");
+            let step_rel = step
+                .get("relative_to_app")
+                .and_then(|v| v.as_str())
+                .or(relative_to_app_default.as_deref());
+
             if dry_run {
                 if let (Some(x), Some(y)) = (step.get("x").and_then(|v| v.as_i64()), step.get("y").and_then(|v| v.as_i64())) {
-                    ctx.platform.preview_overlay_action(x as i32, y as i32, act == "click");
+                    let (rx, ry) = resolve_coords(ctx.platform, x as i32, y as i32, step_rel).await?;
+                    ctx.platform.preview_overlay_action(rx, ry, act == "click");
                 }
                 completed.push(serde_json::json!({"step": idx, "action": act, "dry_run": true}));
                 continue;
@@ -1207,8 +1352,13 @@ impl ToolHandler for ComputerBatch {
 
             match act {
                 "click" => {
-                    let x = step["x"].as_i64().unwrap_or(0) as i32;
-                    let y = step["y"].as_i64().unwrap_or(0) as i32;
+                    let (x, y) = resolve_coords(
+                        ctx.platform,
+                        step["x"].as_i64().unwrap_or(0) as i32,
+                        step["y"].as_i64().unwrap_or(0) as i32,
+                        step_rel,
+                    )
+                    .await?;
                     let btn = match step["button"].as_str() {
                         Some("right") => platform::MouseButton::Right,
                         Some("middle") => platform::MouseButton::Middle,
@@ -1216,11 +1366,18 @@ impl ToolHandler for ComputerBatch {
                     };
                     let clicks = step["clicks"].as_u64().unwrap_or(1) as u32;
                     ctx.platform.mouse_click(x, y, btn, clicks).await?;
+                    last_agent_pos = Some((x, y));
                 }
                 "mouse_move" => {
-                    let x = step["x"].as_i64().unwrap_or(0) as i32;
-                    let y = step["y"].as_i64().unwrap_or(0) as i32;
+                    let (x, y) = resolve_coords(
+                        ctx.platform,
+                        step["x"].as_i64().unwrap_or(0) as i32,
+                        step["y"].as_i64().unwrap_or(0) as i32,
+                        step_rel,
+                    )
+                    .await?;
                     ctx.platform.mouse_move(x, y).await?;
+                    last_agent_pos = Some((x, y));
                 }
                 "type" => {
                     let text = step["text"].as_str().unwrap_or("");
@@ -1245,18 +1402,35 @@ impl ToolHandler for ComputerBatch {
                     ctx.platform.key_press(&keys, None).await?;
                 }
                 "scroll" => {
-                    let x = step["x"].as_i64().unwrap_or(0) as i32;
-                    let y = step["y"].as_i64().unwrap_or(0) as i32;
+                    let (x, y) = resolve_coords(
+                        ctx.platform,
+                        step["x"].as_i64().unwrap_or(0) as i32,
+                        step["y"].as_i64().unwrap_or(0) as i32,
+                        step_rel,
+                    )
+                    .await?;
                     let dx = step["delta_x"].as_i64().unwrap_or(0) as i32;
                     let dy = step["delta_y"].as_i64().unwrap_or(0) as i32;
                     ctx.platform.mouse_scroll(x, y, dx, dy).await?;
+                    last_agent_pos = Some((x, y));
                 }
                 "drag" => {
-                    let sx = step["start_x"].as_i64().unwrap_or(0) as i32;
-                    let sy = step["start_y"].as_i64().unwrap_or(0) as i32;
-                    let ex = step["end_x"].as_i64().unwrap_or(0) as i32;
-                    let ey = step["end_y"].as_i64().unwrap_or(0) as i32;
+                    let (sx, sy) = resolve_coords(
+                        ctx.platform,
+                        step["start_x"].as_i64().unwrap_or(0) as i32,
+                        step["start_y"].as_i64().unwrap_or(0) as i32,
+                        step_rel,
+                    )
+                    .await?;
+                    let (ex, ey) = resolve_coords(
+                        ctx.platform,
+                        step["end_x"].as_i64().unwrap_or(0) as i32,
+                        step["end_y"].as_i64().unwrap_or(0) as i32,
+                        step_rel,
+                    )
+                    .await?;
                     ctx.platform.mouse_drag((sx, sy), (ex, ey)).await?;
+                    last_agent_pos = Some((ex, ey));
                 }
                 "wait" => {
                     let ms = step["ms"].as_u64().unwrap_or(200);
@@ -1265,6 +1439,7 @@ impl ToolHandler for ComputerBatch {
                 "a11y_click" => {
                     let ref_id = step["ref_id"].as_str().unwrap_or("");
                     ctx.platform.click_element(ref_id).await?;
+                    last_agent_pos = ctx.platform.cursor_position();
                 }
                 "a11y_type" => {
                     let ref_id = step["ref_id"].as_str().unwrap_or("");
