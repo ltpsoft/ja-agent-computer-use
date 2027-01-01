@@ -1,6 +1,6 @@
 # ja-agent-computer-use (v0.2)
 
-Cross-platform, native desktop control MCP server for AI coding agents (**Antigravity**, **Claude Code**, **OpenCode**, **Cursor**, **Codex**, and any MCP client) — sibling to [`ja-agent-browser-use`](https://github.com/ltpsoft/ja-agent-browser-use).
+**Just Another (JA) Agent Computer Control** — cross-platform, native desktop control MCP server for AI coding agents (**Antigravity**, **Claude Code**, **OpenCode**, **Cursor**, **Codex**, and any MCP client), sibling to [`ja-agent-browser-use`](https://github.com/ltpsoft/ja-agent-browser-use).
 
 ## Demo Videos & Screenshots
 
