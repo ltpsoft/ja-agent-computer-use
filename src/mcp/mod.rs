@@ -119,7 +119,8 @@ impl McpServer {
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
 
         match method.as_str() {
-            "initialize" => Some(self.handle_initialize(id.unwrap_or(Value::Null))),
+            "initialize" => Some(self.handle_initialize(id.unwrap_or(Value::Null), &params)),
+            "ping" => Some(JsonRpcResponse::success(id.unwrap_or(Value::Null), serde_json::json!({}))),
             "tools/list" => Some(self.handle_tools_list(id.unwrap_or(Value::Null))),
             "tools/call" => {
                 let tool_name = params["name"].as_str().unwrap_or("");
@@ -134,9 +135,21 @@ impl McpServer {
         }
     }
 
-    pub fn handle_initialize(&self, id: Value) -> JsonRpcResponse {
+    pub fn handle_initialize(&self, id: Value, params: &Value) -> JsonRpcResponse {
+        // Negotiate MCP protocol version per spec (echo supported client version, default 2024-11-05)
+        let supported = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+        let requested = params
+            .get("protocolVersion")
+            .and_then(|v| v.as_str())
+            .unwrap_or("2024-11-05");
+        let negotiated = if supported.contains(&requested) {
+            requested
+        } else {
+            "2024-11-05"
+        };
+
         let result = serde_json::json!({
-            "protocolVersion": "0.1.0",
+            "protocolVersion": negotiated,
             "capabilities": {
                 "tools": {
                     "listChanged": false
@@ -164,7 +177,25 @@ impl McpServer {
 
     pub async fn handle_tools_call(&self, id: Value, tool_name: &str, args: Value) -> JsonRpcResponse {
         match self.tool_registry.call(tool_name, args).await {
-            Ok(result) => JsonRpcResponse::success(id, result),
+            Ok(result) => {
+                // Format as spec-compliant MCP CallToolResult (`content: [...]`)
+                let content = if result.get("type").and_then(|v| v.as_str()) == Some("image") {
+                    serde_json::json!([result])
+                } else {
+                    let text = serde_json::to_string(&result).unwrap_or_else(|_| result.to_string());
+                    serde_json::json!([{
+                        "type": "text",
+                        "text": text
+                    }])
+                };
+                JsonRpcResponse::success(
+                    id,
+                    serde_json::json!({
+                        "content": content,
+                        "isError": false
+                    }),
+                )
+            }
             Err(e) => JsonRpcResponse::error(id, -32603, format!("Tool error: {}", e)),
         }
     }

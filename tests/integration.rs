@@ -44,13 +44,21 @@ async fn build_test_server() -> McpServer {
     McpServer::new(registry)
 }
 
+/// Extract parsed JSON payload from an MCP CallToolResult (`result.content[0].text`).
+fn tool_result_json(resp: &Value) -> Value {
+    let text = resp["result"]["content"][0]["text"]
+        .as_str()
+        .expect("MCP CallToolResult should contain content[0].text");
+    serde_json::from_str(text).expect("content[0].text should be valid JSON")
+}
+
 // ─── Health Tests ────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_initialize() {
-    let resp = send_rpc("initialize", None).await;
+    let resp = send_rpc("initialize", Some(serde_json::json!({"protocolVersion": "2024-11-05"}))).await;
     assert_eq!(resp["id"], 1);
-    assert!(resp["result"]["protocolVersion"].is_string());
+    assert_eq!(resp["result"]["protocolVersion"], "2024-11-05");
     assert!(resp["result"]["capabilities"]["tools"].is_object());
     assert_eq!(resp["result"]["serverInfo"]["name"], "ja-agent-computer-use");
 }
@@ -128,8 +136,9 @@ async fn test_health_get() {
         "name": "health/get",
         "arguments": {}
     }))).await;
-    assert_eq!(resp["result"]["status"], "ok");
-    assert!(resp["result"]["version"].is_string());
+    let body = tool_result_json(&resp);
+    assert_eq!(body["status"], "ok");
+    assert!(body["version"].is_string());
 }
 
 #[tokio::test]
@@ -152,7 +161,8 @@ async fn test_audit_recent() {
     });
     let resp = server.handle_message(&serde_json::to_string(&req2).unwrap()).await;
     let val = serde_json::to_value(&resp.unwrap()).unwrap();
-    let entries = val["result"]["entries"].as_array().unwrap();
+    let body = tool_result_json(&val);
+    let entries = body["entries"].as_array().unwrap();
     assert!(!entries.is_empty(), "Audit log should have entries after health/get call");
     assert!(entries[0]["tool"].is_string());
     assert!(entries[0]["session_id"].is_string());
@@ -341,9 +351,9 @@ async fn test_kill_switch_blocks_actions_until_reset() {
         "params": {"name": "safety/kill_switch", "arguments": {"action": "trip", "reason": "test halt"}}
     });
     let trip_resp = server.handle_message(&serde_json::to_string(&trip_req).unwrap()).await.unwrap();
-    let trip_val = serde_json::to_value(&trip_resp).unwrap();
-    assert_eq!(trip_val["result"]["tripped"], true);
-    assert_eq!(trip_val["result"]["reason"], "test halt");
+    let trip_val = tool_result_json(&serde_json::to_value(&trip_resp).unwrap());
+    assert_eq!(trip_val["tripped"], true);
+    assert_eq!(trip_val["reason"], "test halt");
 
     // Mutating / computer tools should now be rejected
     let blocked_req = serde_json::json!({
@@ -362,8 +372,8 @@ async fn test_kill_switch_blocks_actions_until_reset() {
         "params": {"name": "safety/kill_switch", "arguments": {"action": "reset"}}
     });
     let reset_resp = server.handle_message(&serde_json::to_string(&reset_req).unwrap()).await.unwrap();
-    let reset_val = serde_json::to_value(&reset_resp).unwrap();
-    assert_eq!(reset_val["result"]["tripped"], false);
+    let reset_val = tool_result_json(&serde_json::to_value(&reset_resp).unwrap());
+    assert_eq!(reset_val["tripped"], false);
 
     // computer/wait should now succeed
     let ok_req = serde_json::json!({
@@ -372,8 +382,8 @@ async fn test_kill_switch_blocks_actions_until_reset() {
         "params": {"name": "computer/wait", "arguments": {"ms": 1}}
     });
     let ok_resp = server.handle_message(&serde_json::to_string(&ok_req).unwrap()).await.unwrap();
-    let ok_val = serde_json::to_value(&ok_resp).unwrap();
-    assert_eq!(ok_val["result"]["success"], true);
+    let ok_val = tool_result_json(&serde_json::to_value(&ok_resp).unwrap());
+    assert_eq!(ok_val["success"], true);
 }
 
 #[tokio::test]
@@ -382,17 +392,19 @@ async fn test_display_info_and_permissions() {
         "name": "computer/display_info",
         "arguments": {}
     }))).await;
-    assert!(resp["result"]["logical_width"].as_u64().unwrap() > 0);
-    assert!(resp["result"]["logical_height"].as_u64().unwrap() > 0);
-    assert!(resp["result"]["scale_factor"].as_f64().unwrap() >= 1.0);
+    let body = tool_result_json(&resp);
+    assert!(body["logical_width"].as_u64().unwrap() > 0);
+    assert!(body["logical_height"].as_u64().unwrap() > 0);
+    assert!(body["scale_factor"].as_f64().unwrap() >= 1.0);
 
     let perms = send_rpc("tools/call", Some(serde_json::json!({
         "name": "system/permissions",
         "arguments": {}
     }))).await;
-    assert_eq!(perms["result"]["os"].as_str().unwrap(), std::env::consts::OS);
-    assert!(perms["result"]["accessibility"].is_boolean());
-    assert!(perms["result"]["screen_recording"].is_boolean());
+    let pbody = tool_result_json(&perms);
+    assert_eq!(pbody["os"].as_str().unwrap(), std::env::consts::OS);
+    assert!(pbody["accessibility"].is_boolean());
+    assert!(pbody["screen_recording"].is_boolean());
 }
 
 #[cfg(target_os = "macos")]
@@ -402,7 +414,8 @@ async fn test_macos_native_window_list() {
         "name": "system/windows",
         "arguments": {"action": "list"}
     }))).await;
-    let windows = resp["result"]["windows"].as_array().expect("windows array");
+    let body = tool_result_json(&resp);
+    let windows = body["windows"].as_array().expect("windows array");
     // On a live macOS desktop, CGWindowListCopyWindowInfo returns visible windows with app_name
     for w in windows {
         assert!(w["id"].is_string());
