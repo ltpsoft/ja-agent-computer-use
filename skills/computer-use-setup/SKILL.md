@@ -11,7 +11,7 @@ Follow these steps to set up `ja-agent-computer-use` on a new machine:
 - **Rust toolchain** (`cargo` / `rustc`): install via `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y` if missing.
 - **macOS (12+):** All frameworks are built-in (`CoreGraphics`, `CoreFoundation`, `ApplicationServices`, `screencapture`). Grant permissions in **System Settings > Privacy & Security**:
   - **Accessibility** (required for `CGEvent` input & `AXUIElement` tree)
-  - **Screen & System Audio Recording** (required for `computer/screenshot`)
+  - **Screen & System Audio Recording** (required for `computer_screenshot`)
 - **Linux (X11 / Wayland):** Run `./scripts/setup.sh` to install `xdotool`, `wmctrl`, `scrot`/`grim`, `xclip`/`wl-clipboard` (and optionally `ydotool`/`wtype` on Wayland). Ensure AT-SPI2 is enabled for full accessibility trees.
 - **Windows (10/11):** All Win32 APIs (`SendInput`, GDI, `IUIAutomation`, `EnumWindows`) are built-in.
 
@@ -36,5 +36,5 @@ python3 ./scripts/install.py --target all
 ## 4. Verify End-to-End & Audit Dashboard
 1. Run `./scripts/init-token.sh --copy` to initialize your local bearer token (`~/.ja-agent-computer-use/auth.token`, `0600`).
 2. Run `cargo test` — all tests should pass.
-3. Restart or reload your IDE MCP servers and call `system/permissions`, `computer/display_info`, and `audit/summary`.
+3. Restart or reload your IDE MCP servers and call `system_permissions`, `computer_display_info`, and `audit_summary`.
 4. Open `http://127.0.0.1:18766` and sign in with your token to view the live Audit & Replay Dashboard.

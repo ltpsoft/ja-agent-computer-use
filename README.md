@@ -18,7 +18,7 @@ Cross-platform, native desktop control MCP server for AI coding agents (**Antigr
 - **Cursor** — `~/.cursor/mcp.json` + `~/.cursor/skills/`
 - **OpenAI Codex CLI** — `~/.codex/config.toml` + `~/.codex/skills/`
 
-Each client sets `JA_COMPUTER_CLIENT` (e.g. `antigravity`, `claude-code`, `opencode`, `cursor`, `codex`) so sessions, `health/get`, and audit logs track which agent performed each action.
+Each client sets `JA_COMPUTER_CLIENT` (e.g. `antigravity`, `claude-code`, `opencode`, `cursor`, `codex`) so sessions, `health_get`, and audit logs track which agent performed each action.
 
 ## Quick Setup (New Device)
 
@@ -48,9 +48,9 @@ python3 ./scripts/install.py --target codex
 ### 3. macOS Permissions (One-Time)
 In **System Settings > Privacy & Security**, grant your terminal/IDE host app:
 1. **Accessibility** (required for `CGEvent` input and `AXUIElement` trees)
-2. **Screen & System Audio Recording** (required for `computer/screenshot`)
+2. **Screen & System Audio Recording** (required for `computer_screenshot`)
 
-Verify at any time with the `system/permissions` MCP tool.
+Verify at any time with the `system_permissions` MCP tool.
 
 ## Audit & Replay Dashboard (`http://127.0.0.1:18766`)
 
@@ -64,8 +64,8 @@ Matching [`ja-agent-browser-use`](https://github.com/ltpsoft/ja-agent-browser-us
 
 ## Safety & Emergency Kill Switch
 
-- **Hardware Kill Switch (Skydive-style):** Double-press **`Escape`** within 1 second at any time to immediately halt all desktop control actions. Reset via `safety/kill_switch` (`action: "reset"`).
-- **Rate Limiting & Audit Log:** Sliding-window rate limiter + structured audit log (`audit/recent`) tagged with `JA_COMPUTER_CLIENT`.
+- **Hardware Kill Switch (Skydive-style):** Double-press **`Escape`** within 1 second at any time to immediately halt all desktop control actions. Reset via `safety_kill_switch` (`action: "reset"`).
+- **Rate Limiting & Audit Log:** Sliding-window rate limiter + structured audit log (`audit_recent`) tagged with `JA_COMPUTER_CLIENT`.
 - **Command Sandbox:** Optional command/path/network allowlists via config JSON.
 
 ## MCP Tools (29 Tools)
@@ -73,37 +73,37 @@ Matching [`ja-agent-browser-use`](https://github.com/ltpsoft/ja-agent-browser-us
 ### Computer
 | Tool | Description |
 | --- | --- |
-| `computer/screenshot` | Capture screen as PNG (`region`, `scale`, and `max_width` downscaling for Retina/4K) |
-| `computer/display_info` | Logical/physical display dimensions, Retina/HiDPI `scale_factor`, multi-display geometry |
-| `computer/click` | Mouse click at logical coordinates (`left`/`right`/`middle`, multi-click) |
-| `computer/mouse_move` | Move cursor |
-| `computer/type` | Type Unicode text |
-| `computer/key` | Press key or modifier combo |
-| `computer/scroll` | Scroll vertically/horizontally |
-| `computer/drag` | Smooth interpolated click-and-drag |
-| `computer/wait` | Pause execution |
+| `computer_screenshot` | Capture screen as PNG (`region`, `scale`, and `max_width` downscaling for Retina/4K) |
+| `computer_display_info` | Logical/physical display dimensions, Retina/HiDPI `scale_factor`, multi-display geometry |
+| `computer_click` | Mouse click at logical coordinates (`left`/`right`/`middle`, multi-click) |
+| `computer_mouse_move` | Move cursor |
+| `computer_type` | Type Unicode text |
+| `computer_key` | Press key or modifier combo |
+| `computer_scroll` | Scroll vertically/horizontally |
+| `computer_drag` | Smooth interpolated click-and-drag |
+| `computer_wait` | Pause execution |
 
 ### Accessibility
 | Tool | Description |
 | --- | --- |
-| `a11y/tree` | Native OS accessibility tree (`AXUIElement` / AT-SPI2 / UIA) |
-| `a11y/find` | Find elements by role, label, or text |
-| `a11y/info` | Get cached element metadata & bounds by `ref_id` |
-| `a11y/click` | Click element by `ref_id` (`AXPress`/AT-SPI2 `DoAction` with coordinate fallback) |
-| `a11y/type` | Focus and type into element by `ref_id` |
-| `a11y/wait` | Poll until an element matching criteria appears |
+| `a11y_tree` | Native OS accessibility tree (`AXUIElement` / AT-SPI2 / UIA) |
+| `a11y_find` | Find elements by role, label, or text |
+| `a11y_info` | Get cached element metadata & bounds by `ref_id` |
+| `a11y_click` | Click element by `ref_id` (`AXPress`/AT-SPI2 `DoAction` with coordinate fallback) |
+| `a11y_type` | Focus and type into element by `ref_id` |
+| `a11y_wait` | Poll until an element matching criteria appears |
 
 ### System, Safety, Browser & Meta
 | Tool | Description |
 | --- | --- |
-| `system/permissions` | Check OS permissions (macOS TCC Accessibility & Screen Recording, Linux display/AT-SPI2, Windows UIA) |
-| `safety/kill_switch` | Inspect, trip, or reset emergency kill switch |
-| `system/command` | Run shell command (sandboxed) |
-| `system/clipboard` | Read/write system clipboard |
-| `system/windows` | List/focus windows |
-| `browser/open`, `browser/dom`, `browser/js`, `browser/tabs` | Chrome DevTools Protocol (CDP) control |
-| `llm/think`, `llm/describe`, `vision/query` | Optional local/cloud VLM fallback |
-| `health/get`, `audit/recent` | Health, permissions, client identity, and audit trail |
+| `system_permissions` | Check OS permissions (macOS TCC Accessibility & Screen Recording, Linux display/AT-SPI2, Windows UIA) |
+| `safety_kill_switch` | Inspect, trip, or reset emergency kill switch |
+| `system_command` | Run shell command (sandboxed) |
+| `system_clipboard` | Read/write system clipboard |
+| `system_windows` | List/focus windows |
+| `browser_open`, `browser_dom`, `browser_js`, `browser_tabs` | Chrome DevTools Protocol (CDP) control |
+| `llm_think`, `llm_describe`, `vision_query` | Optional local/cloud VLM fallback |
+| `health_get`, `audit_recent` | Health, permissions, client identity, and audit trail |
 
 ## License
 

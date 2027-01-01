@@ -280,7 +280,7 @@ impl KillSwitch {
         if self.is_tripped() {
             let reason = self.reason().unwrap_or_else(|| "Emergency halt activated".into());
             return Err(format!(
-                "Kill switch is active ({}). All desktop actions are halted until reset via safety/kill_switch.",
+                "Kill switch is active ({}). All desktop actions are halted until reset via safety_kill_switch.",
                 reason
             ));
         }

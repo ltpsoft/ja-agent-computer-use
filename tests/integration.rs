@@ -72,35 +72,35 @@ async fn test_tools_list() {
 
     // Check for specific tool names
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    assert!(names.contains(&"computer/screenshot"));
-    assert!(names.contains(&"computer/click"));
-    assert!(names.contains(&"computer/type"));
-    assert!(names.contains(&"computer/key"));
-    assert!(names.contains(&"computer/mouse_move"));
-    assert!(names.contains(&"computer/scroll"));
-    assert!(names.contains(&"computer/drag"));
-    assert!(names.contains(&"computer/wait"));
-    assert!(names.contains(&"a11y/tree"));
-    assert!(names.contains(&"a11y/find"));
-    assert!(names.contains(&"a11y/click"));
-    assert!(names.contains(&"a11y/type"));
-    assert!(names.contains(&"a11y/info"));
-    assert!(names.contains(&"a11y/wait"));
-    assert!(names.contains(&"llm/think"));
-    assert!(names.contains(&"llm/describe"));
-    assert!(names.contains(&"system/command"));
-    assert!(names.contains(&"system/clipboard"));
-    assert!(names.contains(&"system/windows"));
-    assert!(names.contains(&"browser/open"));
-    assert!(names.contains(&"browser/dom"));
-    assert!(names.contains(&"browser/js"));
-    assert!(names.contains(&"browser/tabs"));
-    assert!(names.contains(&"vision/query"));
-    assert!(names.contains(&"health/get"));
-    assert!(names.contains(&"audit/recent"));
-    assert!(names.contains(&"computer/display_info"));
-    assert!(names.contains(&"system/permissions"));
-    assert!(names.contains(&"safety/kill_switch"));
+    assert!(names.contains(&"computer_screenshot"));
+    assert!(names.contains(&"computer_click"));
+    assert!(names.contains(&"computer_type"));
+    assert!(names.contains(&"computer_key"));
+    assert!(names.contains(&"computer_mouse_move"));
+    assert!(names.contains(&"computer_scroll"));
+    assert!(names.contains(&"computer_drag"));
+    assert!(names.contains(&"computer_wait"));
+    assert!(names.contains(&"a11y_tree"));
+    assert!(names.contains(&"a11y_find"));
+    assert!(names.contains(&"a11y_click"));
+    assert!(names.contains(&"a11y_type"));
+    assert!(names.contains(&"a11y_info"));
+    assert!(names.contains(&"a11y_wait"));
+    assert!(names.contains(&"llm_think"));
+    assert!(names.contains(&"llm_describe"));
+    assert!(names.contains(&"system_command"));
+    assert!(names.contains(&"system_clipboard"));
+    assert!(names.contains(&"system_windows"));
+    assert!(names.contains(&"browser_open"));
+    assert!(names.contains(&"browser_dom"));
+    assert!(names.contains(&"browser_js"));
+    assert!(names.contains(&"browser_tabs"));
+    assert!(names.contains(&"vision_query"));
+    assert!(names.contains(&"health_get"));
+    assert!(names.contains(&"audit_recent"));
+    assert!(names.contains(&"computer_display_info"));
+    assert!(names.contains(&"system_permissions"));
+    assert!(names.contains(&"safety_kill_switch"));
 }
 
 #[tokio::test]
@@ -133,7 +133,7 @@ async fn test_tools_call_unknown() {
 #[tokio::test]
 async fn test_health_get() {
     let resp = send_rpc("tools/call", Some(serde_json::json!({
-        "name": "health/get",
+        "name": "health_get",
         "arguments": {}
     }))).await;
     let body = tool_result_json(&resp);
@@ -145,25 +145,25 @@ async fn test_health_get() {
 async fn test_audit_recent() {
     let server = build_test_server().await;
 
-    // Call health/get to create an audit entry
+    // Call health_get to create an audit entry
     let req1 = serde_json::json!({
         "jsonrpc": "2.0", "id": 1,
         "method": "tools/call",
-        "params": {"name": "health/get", "arguments": {}}
+        "params": {"name": "health_get", "arguments": {}}
     });
     server.handle_message(&serde_json::to_string(&req1).unwrap()).await;
 
-    // Now call audit/recent
+    // Now call audit_recent
     let req2 = serde_json::json!({
         "jsonrpc": "2.0", "id": 2,
         "method": "tools/call",
-        "params": {"name": "audit/recent", "arguments": {"count": 5}}
+        "params": {"name": "audit_recent", "arguments": {"count": 5}}
     });
     let resp = server.handle_message(&serde_json::to_string(&req2).unwrap()).await;
     let val = serde_json::to_value(&resp.unwrap()).unwrap();
     let body = tool_result_json(&val);
     let entries = body["entries"].as_array().unwrap();
-    assert!(!entries.is_empty(), "Audit log should have entries after health/get call");
+    assert!(!entries.is_empty(), "Audit log should have entries after health_get call");
     assert!(entries[0]["tool"].is_string());
     assert!(entries[0]["session_id"].is_string());
     assert!(entries[0]["duration_ms"].is_u64());
@@ -229,7 +229,7 @@ async fn test_rate_limiter_disabled() {
 #[tokio::test]
 async fn test_confirmation_gate_disabled() {
     let gate = ConfirmationGate::new(false);
-    assert!(gate.confirm("system/command", &serde_json::json!({"command": "rm -rf /"}), &Severity::Dangerous).await);
+    assert!(gate.confirm("system_command", &serde_json::json!({"command": "rm -rf /"}), &Severity::Dangerous).await);
 }
 
 #[tokio::test]
@@ -246,7 +246,7 @@ async fn test_severity_classification() {
         "test".into(),
     );
 
-    let result = registry.call("health/get", serde_json::json!({})).await;
+    let result = registry.call("health_get", serde_json::json!({})).await;
     assert!(result.is_ok());
 }
 
@@ -267,8 +267,8 @@ async fn test_session_id_in_audit() {
 
     let reg_b = reg_a.clone_with_session("session-b");
 
-    reg_a.call("health/get", serde_json::json!({})).await.unwrap();
-    reg_b.call("health/get", serde_json::json!({})).await.unwrap();
+    reg_a.call("health_get", serde_json::json!({})).await.unwrap();
+    reg_b.call("health_get", serde_json::json!({})).await.unwrap();
 
     let recent_a = reg_a.audit_log.recent(10).await;
     let recent_b = reg_b.audit_log.recent(10).await;
@@ -294,9 +294,9 @@ async fn test_session_isolated_rate_limiters() {
 
     let reg_b = reg_a.clone_with_session("session-b");
 
-    assert!(reg_a.call("health/get", serde_json::json!({})).await.is_ok());
-    assert!(reg_a.call("health/get", serde_json::json!({})).await.is_err());
-    assert!(reg_b.call("health/get", serde_json::json!({})).await.is_ok());
+    assert!(reg_a.call("health_get", serde_json::json!({})).await.is_ok());
+    assert!(reg_a.call("health_get", serde_json::json!({})).await.is_err());
+    assert!(reg_b.call("health_get", serde_json::json!({})).await.is_ok());
 }
 
 #[tokio::test]
@@ -313,29 +313,29 @@ async fn test_tool_names() {
     );
 
     let names: Vec<&str> = registry.list().iter().map(|t| t.name).collect();
-    assert!(names.contains(&"computer/screenshot"));
-    assert!(names.contains(&"computer/click"));
-    assert!(names.contains(&"computer/type"));
-    assert!(names.contains(&"a11y/tree"));
-    assert!(names.contains(&"a11y/find"));
-    assert!(names.contains(&"a11y/click"));
-    assert!(names.contains(&"a11y/type"));
-    assert!(names.contains(&"a11y/info"));
-    assert!(names.contains(&"a11y/wait"));
-    assert!(names.contains(&"llm/think"));
-    assert!(names.contains(&"system/command"));
-    assert!(names.contains(&"system/clipboard"));
-    assert!(names.contains(&"system/windows"));
-    assert!(names.contains(&"browser/open"));
-    assert!(names.contains(&"browser/dom"));
-    assert!(names.contains(&"browser/js"));
-    assert!(names.contains(&"browser/tabs"));
-    assert!(names.contains(&"vision/query"));
-    assert!(names.contains(&"health/get"));
-    assert!(names.contains(&"audit/recent"));
-    assert!(names.contains(&"computer/display_info"));
-    assert!(names.contains(&"system/permissions"));
-    assert!(names.contains(&"safety/kill_switch"));
+    assert!(names.contains(&"computer_screenshot"));
+    assert!(names.contains(&"computer_click"));
+    assert!(names.contains(&"computer_type"));
+    assert!(names.contains(&"a11y_tree"));
+    assert!(names.contains(&"a11y_find"));
+    assert!(names.contains(&"a11y_click"));
+    assert!(names.contains(&"a11y_type"));
+    assert!(names.contains(&"a11y_info"));
+    assert!(names.contains(&"a11y_wait"));
+    assert!(names.contains(&"llm_think"));
+    assert!(names.contains(&"system_command"));
+    assert!(names.contains(&"system_clipboard"));
+    assert!(names.contains(&"system_windows"));
+    assert!(names.contains(&"browser_open"));
+    assert!(names.contains(&"browser_dom"));
+    assert!(names.contains(&"browser_js"));
+    assert!(names.contains(&"browser_tabs"));
+    assert!(names.contains(&"vision_query"));
+    assert!(names.contains(&"health_get"));
+    assert!(names.contains(&"audit_recent"));
+    assert!(names.contains(&"computer_display_info"));
+    assert!(names.contains(&"system_permissions"));
+    assert!(names.contains(&"safety_kill_switch"));
 }
 
 // ─── Kill Switch & Native Platform Tests ─────────────────────
@@ -348,7 +348,7 @@ async fn test_kill_switch_blocks_actions_until_reset() {
     let trip_req = serde_json::json!({
         "jsonrpc": "2.0", "id": 1,
         "method": "tools/call",
-        "params": {"name": "safety/kill_switch", "arguments": {"action": "trip", "reason": "test halt"}}
+        "params": {"name": "safety_kill_switch", "arguments": {"action": "trip", "reason": "test halt"}}
     });
     let trip_resp = server.handle_message(&serde_json::to_string(&trip_req).unwrap()).await.unwrap();
     let trip_val = tool_result_json(&serde_json::to_value(&trip_resp).unwrap());
@@ -359,7 +359,7 @@ async fn test_kill_switch_blocks_actions_until_reset() {
     let blocked_req = serde_json::json!({
         "jsonrpc": "2.0", "id": 2,
         "method": "tools/call",
-        "params": {"name": "computer/wait", "arguments": {"ms": 1}}
+        "params": {"name": "computer_wait", "arguments": {"ms": 1}}
     });
     let blocked_resp = server.handle_message(&serde_json::to_string(&blocked_req).unwrap()).await.unwrap();
     let blocked_val = serde_json::to_value(&blocked_resp).unwrap();
@@ -369,17 +369,17 @@ async fn test_kill_switch_blocks_actions_until_reset() {
     let reset_req = serde_json::json!({
         "jsonrpc": "2.0", "id": 3,
         "method": "tools/call",
-        "params": {"name": "safety/kill_switch", "arguments": {"action": "reset"}}
+        "params": {"name": "safety_kill_switch", "arguments": {"action": "reset"}}
     });
     let reset_resp = server.handle_message(&serde_json::to_string(&reset_req).unwrap()).await.unwrap();
     let reset_val = tool_result_json(&serde_json::to_value(&reset_resp).unwrap());
     assert_eq!(reset_val["tripped"], false);
 
-    // computer/wait should now succeed
+    // computer_wait should now succeed
     let ok_req = serde_json::json!({
         "jsonrpc": "2.0", "id": 4,
         "method": "tools/call",
-        "params": {"name": "computer/wait", "arguments": {"ms": 1}}
+        "params": {"name": "computer_wait", "arguments": {"ms": 1}}
     });
     let ok_resp = server.handle_message(&serde_json::to_string(&ok_req).unwrap()).await.unwrap();
     let ok_val = tool_result_json(&serde_json::to_value(&ok_resp).unwrap());
@@ -389,7 +389,7 @@ async fn test_kill_switch_blocks_actions_until_reset() {
 #[tokio::test]
 async fn test_display_info_and_permissions() {
     let resp = send_rpc("tools/call", Some(serde_json::json!({
-        "name": "computer/display_info",
+        "name": "computer_display_info",
         "arguments": {}
     }))).await;
     let body = tool_result_json(&resp);
@@ -398,7 +398,7 @@ async fn test_display_info_and_permissions() {
     assert!(body["scale_factor"].as_f64().unwrap() >= 1.0);
 
     let perms = send_rpc("tools/call", Some(serde_json::json!({
-        "name": "system/permissions",
+        "name": "system_permissions",
         "arguments": {}
     }))).await;
     let pbody = tool_result_json(&perms);
@@ -411,7 +411,7 @@ async fn test_display_info_and_permissions() {
 #[tokio::test]
 async fn test_macos_native_window_list() {
     let resp = send_rpc("tools/call", Some(serde_json::json!({
-        "name": "system/windows",
+        "name": "system_windows",
         "arguments": {"action": "list"}
     }))).await;
     let body = tool_result_json(&resp);
@@ -446,7 +446,7 @@ async fn test_persistent_audit_store_and_redaction() {
     let ev = store.record(
         "sess-1",
         "antigravity",
-        "computer/click",
+        "computer_click",
         &serde_json::json!({"x": 420, "y": 310, "api_key": "secret123"}),
         "{\"success\":true}",
         &serde_json::json!({"x": 420, "y": 310, "viewport": {"width": 1512, "height": 982}}),

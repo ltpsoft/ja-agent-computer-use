@@ -153,6 +153,9 @@ impl ToolRegistry {
     }
 
     pub async fn call(&self, name: &str, args: Value) -> anyhow::Result<Value> {
+        let canonical = name.replace('/', "_");
+        let name = canonical.as_str();
+
         // Rate limiting check
         self.rate_limiter.check().await.map_err(|e| anyhow::anyhow!("{}", e))?;
 
@@ -163,7 +166,7 @@ impl ToolRegistry {
         let severity = classify_severity(name, &args);
 
         // Emergency kill switch check (allow read-only meta/safety tools so user can inspect or reset)
-        if !matches!(name, "health/get" | "audit/recent" | "system/permissions" | "safety/kill_switch") {
+        if !matches!(name, "health_get" | "audit_recent" | "system_permissions" | "safety_kill_switch") {
             self.kill_switch.check().map_err(|e| anyhow::anyhow!("{}", e))?;
         }
 
@@ -178,13 +181,13 @@ impl ToolRegistry {
         // Optional pre-action replay frame & target metadata for visual desktop actions
         let is_visual_action = matches!(
             name,
-            "computer/click"
-                | "computer/drag"
-                | "computer/type"
-                | "computer/key"
-                | "computer/scroll"
-                | "a11y/click"
-                | "a11y/type"
+            "computer_click"
+                | "computer_drag"
+                | "computer_type"
+                | "computer_key"
+                | "computer_scroll"
+                | "a11y_click"
+                | "a11y_type"
         );
         let capture_replay = is_visual_action
             && self
@@ -248,7 +251,7 @@ impl ToolRegistry {
 
         // If a11y tool failed and vision fallback is available, retry via vision
         let result = match &result {
-            Err(e) if name.starts_with("a11y/") && self.vision.is_some() => {
+            Err(e) if name.starts_with("a11y_") && self.vision.is_some() => {
                 tracing::info!("a11y tool '{}' failed ({}), falling back to vision", name, e);
                 self.fallback_vision(name, &args).await
             }
@@ -267,8 +270,8 @@ impl ToolRegistry {
 
         // Persistent SQLite Audit & Replay Store
         if let Some(ref store) = self.audit_store {
-            if !matches!(name, "audit/recent" | "audit/summary") {
-                let after_frame_owned: Option<(Vec<u8>, &'static str)> = if name == "computer/screenshot" {
+            if !matches!(name, "audit_recent" | "audit_summary") {
+                let after_frame_owned: Option<(Vec<u8>, &'static str)> = if name == "computer_screenshot" {
                     result.as_ref().ok().and_then(|val| {
                         let b64 = val.get("data")?.as_str()?;
                         use base64::Engine;
@@ -284,7 +287,7 @@ impl ToolRegistry {
 
                 let (status, summary, err_opt) = match &result {
                     Ok(val) => {
-                        let summ = if name == "computer/screenshot" {
+                        let summ = if name == "computer_screenshot" {
                             "{\"type\":\"image\",\"mimeType\":\"image/png\"}".to_string()
                         } else {
                             serde_json::to_string(val).unwrap_or_default()
@@ -317,7 +320,7 @@ impl ToolRegistry {
 
     fn check_sandbox(&self, name: &str, args: &Value) -> anyhow::Result<()> {
         match name {
-            "system/command" => {
+            "system_command" => {
                 if let Some(cmd) = args["command"].as_str() {
                     self.sandbox.check_command(cmd)
                         .map_err(|e| anyhow::anyhow!("Sandbox: {}", e))?;
@@ -344,7 +347,7 @@ impl ToolRegistry {
         // ── Computer Tools ──────────────────────────────────────
 
         self.register(Tool {
-            name: "computer/screenshot",
+            name: "computer_screenshot",
             description: "Capture the current screen as a base64-encoded PNG image. Supports optional region, HiDPI scale, and max_width downscaling (recommended for Retina displays).",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -367,7 +370,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "computer/click",
+            name: "computer_click",
             description: "Click the mouse at the specified screen coordinates",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -383,7 +386,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "computer/mouse_move",
+            name: "computer_mouse_move",
             description: "Move the mouse cursor to the specified coordinates",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -397,7 +400,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "computer/type",
+            name: "computer_type",
             description: "Type a string of text at the current focus",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -410,7 +413,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "computer/key",
+            name: "computer_key",
             description: "Press a key or key combination",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -428,7 +431,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "computer/scroll",
+            name: "computer_scroll",
             description: "Scroll at the specified position",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -444,7 +447,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "computer/drag",
+            name: "computer_drag",
             description: "Click and drag from one coordinate to another",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -460,7 +463,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "computer/wait",
+            name: "computer_wait",
             description: "Wait for a specified duration in milliseconds",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -475,7 +478,7 @@ impl ToolRegistry {
         // ── Accessibility Tools ─────────────────────────────────
 
         self.register(Tool {
-            name: "a11y/tree",
+            name: "a11y_tree",
             description: "Get the full accessibility tree as structured JSON",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -487,7 +490,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "a11y/find",
+            name: "a11y_find",
             description: "Find UI elements by role, label, or text content",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -501,7 +504,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "a11y/click",
+            name: "a11y_click",
             description: "Click a UI element by its accessibility reference ID",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -514,7 +517,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "a11y/type",
+            name: "a11y_type",
             description: "Type text into a UI element by its accessibility reference ID",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -528,7 +531,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "a11y/info",
+            name: "a11y_info",
             description: "Get detailed information about a specific accessibility element",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -541,7 +544,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "a11y/wait",
+            name: "a11y_wait",
             description: "Wait for a UI element to appear, updating, or matching criteria. Polls accessibility tree until timeout.",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -560,7 +563,7 @@ impl ToolRegistry {
         // ── LLM Tools ──────────────────────────────────────────
 
         self.register(Tool {
-            name: "llm/think",
+            name: "llm_think",
             description: "Run text inference through the local LLM (useful for planning, reasoning, summarization)",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -574,7 +577,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "llm/describe",
+            name: "llm_describe",
             description: "Capture a screenshot and analyse it with a local vision-language model",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -589,7 +592,7 @@ impl ToolRegistry {
         // ── System Tools ──────────────────────────────────────────
 
         self.register(Tool {
-            name: "system/command",
+            name: "system_command",
             description: "Execute a shell command and capture stdout, stderr, and exit code",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -603,7 +606,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "system/clipboard",
+            name: "system_clipboard",
             description: "Read or write the system clipboard",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -617,7 +620,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "system/windows",
+            name: "system_windows",
             description: "List, focus, or manage application windows",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -633,7 +636,7 @@ impl ToolRegistry {
         // ── Browser Tools ─────────────────────────────────────────
 
         self.register(Tool {
-            name: "browser/open",
+            name: "browser_open",
             description: "Navigate to a URL in the browser via Chrome DevTools Protocol",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -646,7 +649,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "browser/dom",
+            name: "browser_dom",
             description: "Get the full DOM document tree via Chrome DevTools Protocol",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -658,7 +661,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "browser/js",
+            name: "browser_js",
             description: "Execute JavaScript in the browser page and return the result",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -671,7 +674,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "browser/tabs",
+            name: "browser_tabs",
             description: "List all open browser tabs/windows",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -686,7 +689,7 @@ impl ToolRegistry {
         // ── Vision Tools ──────────────────────────────────────────
 
         self.register(Tool {
-            name: "vision/query",
+            name: "vision_query",
             description: "Analyse a screenshot using a vision-language model. Returns detected UI elements with bounding boxes.",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -701,21 +704,21 @@ impl ToolRegistry {
         // ── Health / Meta Tools ───────────────────────────────────
 
         self.register(Tool {
-            name: "computer/display_info",
+            name: "computer_display_info",
             description: "Get logical and physical display dimensions, Retina/HiDPI scale factor, and multi-display geometry",
             input_schema: serde_json::json!({ "type": "object", "properties": {} }),
             handler: Box::new(ComputerDisplayInfo),
         });
 
         self.register(Tool {
-            name: "system/permissions",
+            name: "system_permissions",
             description: "Check OS-level permissions required for computer use (e.g. macOS Accessibility & Screen Recording TCC status)",
             input_schema: serde_json::json!({ "type": "object", "properties": {} }),
             handler: Box::new(SystemPermissions),
         });
 
         self.register(Tool {
-            name: "safety/kill_switch",
+            name: "safety_kill_switch",
             description: "Inspect, trip, or reset the emergency kill switch (also triggered by double-pressing Escape)",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -728,14 +731,14 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "health/get",
+            name: "health_get",
             description: "Get server health status, including uptime, OS, permissions, kill switch, and audit stats",
             input_schema: serde_json::json!({ "type": "object", "properties": {} }),
             handler: Box::new(HealthGet),
         });
 
         self.register(Tool {
-            name: "audit/recent",
+            name: "audit_recent",
             description: "Get recent audit log entries",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -747,7 +750,7 @@ impl ToolRegistry {
         });
 
         self.register(Tool {
-            name: "audit/summary",
+            name: "audit_summary",
             description: "Get persistent SQLite audit statistics, recent replayable sessions, and the Audit & Replay Dashboard URL",
             input_schema: serde_json::json!({
                 "type": "object",
@@ -1287,12 +1290,12 @@ async fn capture_replay_jpeg(platform: &Platform) -> Option<Vec<u8>> {
 /// Classify the severity of a tool action for confirmation gating.
 fn classify_severity(name: &str, _args: &Value) -> Severity {
     match name {
-        "system/command" => Severity::Dangerous,
-        "system/clipboard" => Severity::Dangerous,
-        "browser/js" => Severity::Normal,
-        "browser/open" => Severity::Normal,
-        "computer/click" | "computer/drag" | "computer/type" | "computer/key" => Severity::Normal,
-        "a11y/click" | "a11y/type" => Severity::Normal,
+        "system_command" => Severity::Dangerous,
+        "system_clipboard" => Severity::Dangerous,
+        "browser_js" => Severity::Normal,
+        "browser_open" => Severity::Normal,
+        "computer_click" | "computer_drag" | "computer_type" | "computer_key" => Severity::Normal,
+        "a11y_click" | "a11y_type" => Severity::Normal,
         _ => Severity::Info,
     }
 }

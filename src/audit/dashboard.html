@@ -294,20 +294,20 @@
       <input id="searchInput" type="search" placeholder="Search app, window, client, tool, params, result, or error…" />
       <select id="toolFilter">
         <option value="">All tools</option>
-        <option value="computer/screenshot">computer/screenshot</option>
-        <option value="computer/click">computer/click</option>
-        <option value="computer/mouse_move">computer/mouse_move</option>
-        <option value="computer/type">computer/type</option>
-        <option value="computer/key">computer/key</option>
-        <option value="computer/scroll">computer/scroll</option>
-        <option value="computer/drag">computer/drag</option>
-        <option value="a11y/tree">a11y/tree</option>
-        <option value="a11y/find">a11y/find</option>
-        <option value="a11y/click">a11y/click</option>
-        <option value="a11y/type">a11y/type</option>
-        <option value="system/windows">system/windows</option>
-        <option value="system/command">system/command</option>
-        <option value="system/clipboard">system/clipboard</option>
+        <option value="computer_screenshot">computer_screenshot</option>
+        <option value="computer_click">computer_click</option>
+        <option value="computer_mouse_move">computer_mouse_move</option>
+        <option value="computer_type">computer_type</option>
+        <option value="computer_key">computer_key</option>
+        <option value="computer_scroll">computer_scroll</option>
+        <option value="computer_drag">computer_drag</option>
+        <option value="a11y_tree">a11y_tree</option>
+        <option value="a11y_find">a11y_find</option>
+        <option value="a11y_click">a11y_click</option>
+        <option value="a11y_type">a11y_type</option>
+        <option value="system_windows">system_windows</option>
+        <option value="system_command">system_command</option>
+        <option value="system_clipboard">system_clipboard</option>
       </select>
       <select id="statusFilter">
         <option value="">All statuses</option>
@@ -523,8 +523,8 @@
     };
 
     const ACTION_TOOLS = new Set([
-      "computer/click", "computer/drag", "computer/type", "computer/key", "computer/scroll",
-      "a11y/click", "a11y/type", "system/windows",
+      "computer_click", "computer_drag", "computer_type", "computer_key", "computer_scroll",
+      "a11y_click", "a11y_type", "system_windows",
     ]);
 
     function expandSessionFrames(events, actionsOnly = false) {
@@ -602,19 +602,19 @@
       const hasCoords = item.showActionCursor && typeof x === "number" && typeof y === "number";
 
       let hudHtml = "";
-      if (ev.tool === "computer/click" || ev.tool === "a11y/click") {
+      if (ev.tool === "computer_click" || ev.tool === "a11y_click") {
         const tgt = params.ref_id ? `<kbd>${esc(params.ref_id)}</kbd>` : `(${Math.round(x ?? 0)}, ${Math.round(y ?? 0)})`;
         hudHtml = item.phase === "result" ? `Clicked ${tgt} — after` : `Click ${tgt}`;
-      } else if (ev.tool === "computer/type" || ev.tool === "a11y/type") {
+      } else if (ev.tool === "computer_type" || ev.tool === "a11y_type") {
         const txt = String(params.text ?? "");
         const shown = txt.length > 48 ? txt.slice(0, 48) + "…" : txt;
         hudHtml = `Type <kbd>${esc(shown)}</kbd>`;
-      } else if (ev.tool === "computer/key") {
+      } else if (ev.tool === "computer_key") {
         const keys = Array.isArray(params.keys) ? params.keys.join("+") : "";
         hudHtml = `Press <kbd>${esc(keys)}</kbd>`;
-      } else if (ev.tool === "computer/scroll") {
+      } else if (ev.tool === "computer_scroll") {
         hudHtml = `Scroll dx=${esc(params.delta_x ?? 0)}, dy=${esc(params.delta_y ?? 0)}`;
-      } else if (ev.tool === "computer/drag") {
+      } else if (ev.tool === "computer_drag") {
         hudHtml = `Drag (${esc(params.start_x)}, ${esc(params.start_y)}) → (${esc(params.end_x)}, ${esc(params.end_y)})`;
       }
       if (hudHtml) { hud.innerHTML = hudHtml; hud.classList.add("show"); } else { hud.classList.remove("show"); }
@@ -663,7 +663,7 @@
       }
 
       const clientLabel = ev.client || "Agent";
-      cursorTag.textContent = `${clientLabel} · ${params.ref_id || ev.tool.split("/")[1] || "act"}`;
+      cursorTag.textContent = `${clientLabel} · ${params.ref_id || ev.tool.split("_").slice(1).join("_") || "act"}`;
       cursor.classList.add("show");
 
       if (item.phase === "action") {

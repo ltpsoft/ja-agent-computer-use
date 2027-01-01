@@ -10,16 +10,16 @@ Use this skill when you need to inspect or control native desktop applications (
 ## Recommended Workflow
 
 1. **Preflight permissions & display geometry first:**
-   - Call `system/permissions` to verify OS permissions (on macOS, checks Accessibility and Screen Recording TCC status).
-   - Call `computer/display_info` to check logical dimensions and Retina/HiDPI `scale_factor`. Note that all mouse coordinates and accessibility bounds are in **logical points**.
+   - Call `system_permissions` to verify OS permissions (on macOS, checks Accessibility and Screen Recording TCC status).
+   - Call `computer_display_info` to check logical dimensions and Retina/HiDPI `scale_factor`. Note that all mouse coordinates and accessibility bounds are in **logical points**.
 2. **Accessibility-first (fast, deterministic, zero vision cost):**
-   - Call `a11y/tree` (with `depth: 5` or `6`) or `a11y/find` (`role`, `label`, or `text`) to locate buttons, inputs, menus, and windows.
-   - Use `a11y/click` or `a11y/type` with the returned `ref_id` (`e1`, `e2`, …) whenever possible.
-   - Use `system/windows` (`action: "list"` / `action: "focus"`) to switch apps or raise windows cleanly.
+   - Call `a11y_tree` (with `depth: 5` or `6`) or `a11y_find` (`role`, `label`, or `text`) to locate buttons, inputs, menus, and windows.
+   - Use `a11y_click` or `a11y_type` with the returned `ref_id` (`e1`, `e2`, …) whenever possible.
+   - Use `system_windows` (`action: "list"` / `action: "focus"`) to switch apps or raise windows cleanly.
 3. **Vision fallback (when a11y is sparse or canvas-based):**
-   - Call `computer/screenshot` with `max_width: 1280` (strongly recommended on Retina/4K displays to save tokens) and optional `region`.
-   - Use `computer/click`, `computer/type`, `computer/key`, `computer/scroll`, and `computer/drag` with logical coordinates.
+   - Call `computer_screenshot` with `max_width: 1280` (strongly recommended on Retina/4K displays to save tokens) and optional `region`.
+   - Use `computer_click`, `computer_type`, `computer_key`, `computer_scroll`, and `computer_drag` with logical coordinates.
 4. **Safety & Emergency Kill Switch:**
    - The user can **double-press `Escape` within 1 second** at any time to immediately trip the hardware kill switch and halt all desktop actions.
-   - If a tool reports `"Kill switch is active"`, stop immediately, check with the user, and only call `safety/kill_switch` (`action: "reset"`) once the user confirms.
-   - Use `audit/summary` or `audit/recent` to inspect recent actions, session stats, and the local Audit & Replay Dashboard URL (`http://127.0.0.1:18766`).
+   - If a tool reports `"Kill switch is active"`, stop immediately, check with the user, and only call `safety_kill_switch` (`action: "reset"`) once the user confirms.
+   - Use `audit_summary` or `audit_recent` to inspect recent actions, session stats, and the local Audit & Replay Dashboard URL (`http://127.0.0.1:18766`).
