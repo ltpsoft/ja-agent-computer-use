@@ -276,6 +276,7 @@
       </div>
       <div class="controls">
         <div class="pill"><span id="permDot" class="dot"></span><span id="permText">Checking OS…</span></div>
+        <button id="refreshBtn" title="Refresh status and audit history">&#8635; Refresh</button>
         <button id="replayOpenBtn" class="primary">&#9654; Replay Session</button>
         <button id="killBtn">Emergency Halt</button>
         <button id="exportBtn">Export JSON</button>
@@ -523,6 +524,17 @@
       }
     }
 
+    document.getElementById("refreshBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("refreshBtn");
+      btn.disabled = true;
+      btn.textContent = "Refreshing…";
+      try {
+        await Promise.all([loadStatus(), loadAudit()]);
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = "&#8635; Refresh";
+      }
+    });
     document.getElementById("killBtn").addEventListener("click", async () => {
       await fetch("/api/kill_switch", {
         method: "POST",
