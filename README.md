@@ -6,9 +6,11 @@ Cross-platform, native desktop control MCP server for AI coding agents (**Antigr
 
 | Platform | Native Stack | Status |
 | --- | --- | --- |
-| **macOS 12+ (Apple Silicon & Intel)** | CoreGraphics (`CGEvent`, `CGDisplay`, `CGWindowList`), `AXUIElement`, `screencapture` (ScreenCaptureKit), TCC preflight, double-Escape kill switch, native AppKit animated agent cursor & click-ripple overlay (`ja-computer-overlay`) | ✅ Native & Tested |
-| **Linux (X11 & Wayland)** | AT-SPI2 (`zbus` D-Bus), `x11rb` display/kill-switch, `xdotool`/`ydotool`/`wtype`, `grim`/`import`/`scrot`, `wl-clipboard`/`xclip` | ✅ Native AT-SPI2 + Wayland/X11 |
-| **Windows 10/11** | Win32 `SendInput`, GDI `BitBlt` PNG capture, `IUIAutomation` (UIA), `EnumWindows`, `GetAsyncKeyState` kill switch | ✅ Native Win32 + UIA |
+| **macOS 12+ (Apple Silicon & Intel)** | CoreGraphics (`CGEvent`, `CGDisplay`, `CGWindowList`), `AXUIElement`, `screencapture` (ScreenCaptureKit), TCC preflight, double-Escape kill switch, native AppKit multi-monitor cursor & live HUD overlay (`ja-computer-overlay`) | ✅ Native & Tested |
+| **Linux (X11 & Wayland)** | AT-SPI2 (`zbus` D-Bus), `x11rb` display/kill-switch, `xdotool`/`ydotool`/`wtype`, `grim`/`import`/`scrot`, `wl-clipboard`/`xclip` | 🟡 Pending Testing |
+| **Windows 10/11** | Win32 `SendInput`, GDI `BitBlt` PNG capture, `IUIAutomation` (UIA), `EnumWindows`, `GetAsyncKeyState` kill switch | 🟡 Pending Testing |
+
+> **Status note:** Only **macOS** has been live-tested so far. **Linux** and **Windows** native backends are implemented and pending live platform testing.
 
 ## Supported Agents (`JA_COMPUTER_CLIENT`)
 
@@ -68,19 +70,21 @@ Matching [`ja-agent-browser-use`](https://github.com/ltpsoft/ja-agent-browser-us
 - **Rate Limiting & Audit Log:** Sliding-window rate limiter + structured audit log (`audit_recent`) tagged with `JA_COMPUTER_CLIENT`.
 - **Command Sandbox:** Optional command/path/network allowlists via config JSON.
 
-## MCP Tools (29 Tools)
+## MCP Tools (33 Tools)
 
 ### Computer
 | Tool | Description |
 | --- | --- |
-| `computer_screenshot` | Capture screen as PNG (`region`, `scale`, and `max_width` downscaling for Retina/4K) |
+| `computer_screenshot` | Capture screen as PNG (`display`, `region`, `scale`, `max_width` downscaling, and `annotate: true` Set-of-Marks boxes) |
 | `computer_display_info` | Logical/physical display dimensions, Retina/HiDPI `scale_factor`, multi-display geometry |
 | `computer_click` | Mouse click at logical coordinates (`left`/`right`/`middle`, multi-click) |
-| `computer_mouse_move` | Move cursor |
-| `computer_type` | Type Unicode text |
+| `computer_mouse_move` | Smoothly glide cursor |
+| `computer_type` | Type Unicode text (auto-masks & skips screenshots in focused password fields) |
 | `computer_key` | Press key or modifier combo |
 | `computer_scroll` | Scroll vertically/horizontally |
 | `computer_drag` | Smooth interpolated click-and-drag |
+| `computer_batch` | Execute a multi-step action sequence in one MCP turn (checks kill switch per step) |
+| `computer_wait_change` | Frame-diff wait until pixels change or settle (`diff_percent`, `elapsed_ms`) |
 | `computer_wait` | Pause execution |
 
 ### Accessibility
@@ -90,20 +94,21 @@ Matching [`ja-agent-browser-use`](https://github.com/ltpsoft/ja-agent-browser-us
 | `a11y_find` | Find elements by role, label, or text |
 | `a11y_info` | Get cached element metadata & bounds by `ref_id` |
 | `a11y_click` | Click element by `ref_id` (`AXPress`/AT-SPI2 `DoAction` with coordinate fallback) |
-| `a11y_type` | Focus and type into element by `ref_id` |
+| `a11y_type` | Focus and type into element by `ref_id` (masks password fields & skips screenshots) |
 | `a11y_wait` | Poll until an element matching criteria appears |
 
 ### System, Safety, Browser & Meta
 | Tool | Description |
 | --- | --- |
 | `system_permissions` | Check OS permissions (macOS TCC Accessibility & Screen Recording, Linux display/AT-SPI2, Windows UIA) |
-| `safety_kill_switch` | Inspect, trip, or reset emergency kill switch |
-| `system_command` | Run shell command (sandboxed) |
+| `safety_kill_switch` | Inspect, trip, or reset shared emergency kill switch (also double-press `Esc`) |
+| `safety_policy` | Inspect active allowlists/blocklists (`blocked_apps`, `blocked_tools`, `blocked_network`, `blocked_commands`, `dry_run`) |
+| `system_command` | Run shell command (sandboxed with allowlist/blocklist & shell-chaining guard) |
 | `system_clipboard` | Read/write system clipboard |
 | `system_windows` | List/focus windows |
 | `browser_open`, `browser_dom`, `browser_js`, `browser_tabs` | Chrome DevTools Protocol (CDP) control |
 | `llm_think`, `llm_describe`, `vision_query` | Optional local/cloud VLM fallback |
-| `health_get`, `audit_recent` | Health, permissions, client identity, and audit trail |
+| `health_get`, `audit_recent`, `audit_summary` | Health, permissions, client identity, token/LLM-turn stats, and audit trail |
 
 ## License
 
