@@ -41,7 +41,7 @@ Each client sets `JA_COMPUTER_CLIENT` (e.g. `antigravity`, `claude-code`, `openc
 
 ### 1. Clone & Build
 ```bash
-git clone git@github-ltpsoft:ltpsoft/ja-agent-computer-use.git
+git clone https://github.com/ltpsoft/ja-agent-computer-use.git
 cd ja-agent-computer-use
 cargo build --release
 ```
