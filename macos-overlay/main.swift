@@ -157,7 +157,7 @@ final class OverlayView: NSView {
 
     private func resetFadeTimer() {
         fadeTimer?.invalidate()
-        fadeTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { [weak self] _ in
+        fadeTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: false) { [weak self] _ in
             guard let self = self else { return }
             CATransaction.begin()
             CATransaction.setAnimationDuration(0.35)
