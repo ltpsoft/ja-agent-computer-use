@@ -220,11 +220,14 @@ pub async fn listen_and_transcribe(duration_secs: u64, device_override: Option<&
         // 2. Local faster-whisper (already installed on this host, zero cloud upload)
         let model_name = std::env::var("JA_COMPUTER_WHISPER_MODEL").unwrap_or_else(|_| "small".into());
         let py_code = r#"
-import sys
+import sys, wave
+import numpy as np
 from faster_whisper import WhisperModel
 wav_path, model_name = sys.argv[1], sys.argv[2]
+with wave.open(wav_path, "rb") as w:
+    pcm = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768.0
 model = WhisperModel(model_name, device="cpu", compute_type="int8")
-segs, _ = model.transcribe(wav_path, language="en", beam_size=5, vad_filter=True)
+segs, _ = model.transcribe(pcm, language="en", beam_size=5, vad_filter=True)
 print(" ".join(s.text.strip() for s in segs).strip())
 "#;
         let out = Command::new(&py)
