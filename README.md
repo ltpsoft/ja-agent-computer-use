@@ -4,8 +4,8 @@
 
 ## Demo Videos & Screenshots
 
-- **Full Walkthrough (16:9):** https://youtu.be/q3ZOuvZtxqg
-- **Quick Overview Short (9:16):** https://youtu.be/5v9IVbRCfLc
+- **Full Walkthrough (16:9):** https://youtu.be/OC8Kim57gXk
+- **Quick Overview Short (9:16):** https://youtu.be/nQtLbTDIUJo
 
 | Live Audit & Visual Replay Dashboard (`127.0.0.1:18766`) | Live Policy Engine (Whitelist & Blacklist) |
 | --- | --- |
