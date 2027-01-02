@@ -993,6 +993,37 @@ impl ToolRegistry {
             handler: Box::new(VisionQuery),
         });
 
+        // ── Skydive-Style Voice Control Tools ─────────────────────
+
+        self.register(Tool {
+            name: "computer_voice_listen",
+            description: "Record spoken audio from the local microphone and transcribe 100% locally via Whisper (zero cloud upload). Saying 'stop' or 'halt' automatically trips the shared emergency Kill Switch.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "duration_secs": {"type": "integer", "default": 5, "description": "Seconds to listen (1-30, default 5)"},
+                    "device": {"type": "string", "description": "Optional audio input device index/name"},
+                    "auto_kill_switch": {"type": "boolean", "default": true, "description": "Trip shared kill switch if user says stop/halt (default true)"}
+                }
+            }),
+            handler: Box::new(ComputerVoiceListen),
+        });
+
+        self.register(Tool {
+            name: "computer_voice_speak",
+            description: "Speak a concise status update or confirmation aloud using the native OS speech synthesizer",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "Short message to speak aloud"},
+                    "voice": {"type": "string", "description": "Optional OS voice name (macOS)"},
+                    "rate": {"type": "integer", "description": "Optional words-per-minute speaking rate (90-360)"}
+                },
+                "required": ["text"]
+            }),
+            handler: Box::new(ComputerVoiceSpeak),
+        });
+
         // ── Health / Meta Tools ───────────────────────────────────
 
         self.register(Tool {
@@ -1858,6 +1889,48 @@ impl ToolHandler for HealthGet {
             "kill_switch_tripped": ctx.kill_switch.is_tripped(),
             "permissions": permissions,
         }))
+    }
+}
+
+struct ComputerVoiceListen;
+#[async_trait]
+impl ToolHandler for ComputerVoiceListen {
+    async fn call(&self, ctx: McpContext<'_>) -> anyhow::Result<Value> {
+        let dur = ctx.args.get("duration_secs").and_then(|v| v.as_u64()).unwrap_or(5);
+        let device = ctx.args.get("device").and_then(|v| v.as_str());
+        let auto_ks = ctx.args.get("auto_kill_switch").and_then(|v| v.as_bool()).unwrap_or(true);
+
+        ctx.platform.set_overlay_status(Some(&format!("🎙 Listening ({}s)…", dur)));
+        let res = crate::voice::listen_and_transcribe(dur, device).await;
+        ctx.platform.set_overlay_status(None);
+
+        let r = res?;
+        if auto_ks && r.kill_switch_triggered {
+            ctx.kill_switch.trip(format!("Voice emergency stop: '{}'", r.transcript));
+            let _ = crate::voice::speak("Halted.", None, None).await;
+        } else if !r.transcript.is_empty() {
+            let preview: String = r.transcript.chars().take(48).collect();
+            ctx.platform.set_overlay_status(Some(&format!("🎙 \"{}\"", preview)));
+        }
+        Ok(serde_json::to_value(r)?)
+    }
+}
+
+struct ComputerVoiceSpeak;
+#[async_trait]
+impl ToolHandler for ComputerVoiceSpeak {
+    async fn call(&self, ctx: McpContext<'_>) -> anyhow::Result<Value> {
+        let text = ctx.args["text"].as_str().unwrap_or("").trim();
+        if text.is_empty() {
+            anyhow::bail!("'text' is required");
+        }
+        let voice = ctx.args.get("voice").and_then(|v| v.as_str());
+        let rate = ctx.args.get("rate").and_then(|v| v.as_u64()).map(|r| r as u32);
+        let preview: String = text.chars().take(48).collect();
+        ctx.platform.set_overlay_status(Some(&format!("🔊 {}", preview)));
+        crate::voice::speak(text, voice, rate).await?;
+        ctx.platform.set_overlay_status(None);
+        Ok(serde_json::json!({ "success": true, "spoken": text }))
     }
 }
 

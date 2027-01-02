@@ -355,6 +355,140 @@ async fn update_policy_handler(
     }
 }
 
+#[derive(Deserialize)]
+struct VoiceListenReq {
+    duration_secs: Option<u64>,
+    device: Option<String>,
+    auto_send: Option<bool>,
+}
+
+async fn voice_listen_handler(
+    State(state): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<VoiceListenReq>,
+) -> Response {
+    if !state.is_authorized(&headers) || !state.is_valid_origin(&headers) {
+        return unauthorized();
+    }
+    let dur = body.duration_secs.unwrap_or(5).clamp(1, 20);
+    state.platform.set_overlay_status(Some(&format!("🎙 Listening ({}s)…", dur)));
+    let res = crate::voice::listen_and_transcribe(dur, body.device.as_deref()).await;
+    state.platform.set_overlay_status(None);
+
+    match res {
+        Ok(r) => {
+            if r.kill_switch_triggered {
+                state.kill_switch.trip(format!("Voice emergency stop: '{}'", r.transcript));
+                let _ = crate::voice::speak("Halted.", None, None).await;
+                return with_security_headers(
+                    Json(serde_json::json!({
+                        "ok": true,
+                        "transcript": r.transcript,
+                        "backend": r.backend,
+                        "kill_switch_triggered": true,
+                    }))
+                    .into_response(),
+                );
+            }
+            if body.auto_send.unwrap_or(false) && !r.transcript.is_empty() {
+                if let Err(e) = state.kill_switch.check() {
+                    return with_security_headers(
+                        (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": e, "transcript": r.transcript })))
+                            .into_response(),
+                    );
+                }
+                let _ = crate::voice::speak("On it.", None, None).await;
+                let chat = crate::voice::run_agent_prompt(&r.transcript).await;
+                return with_security_headers(
+                    Json(serde_json::json!({
+                        "ok": chat.is_ok(),
+                        "transcript": r.transcript,
+                        "backend": r.backend,
+                        "kill_switch_triggered": false,
+                        "chat": chat.ok(),
+                    }))
+                    .into_response(),
+                );
+            }
+            with_security_headers(
+                Json(serde_json::json!({
+                    "ok": true,
+                    "transcript": r.transcript,
+                    "backend": r.backend,
+                    "kill_switch_triggered": false,
+                }))
+                .into_response(),
+            )
+        }
+        Err(e) => with_security_headers(
+            (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e.to_string() })))
+                .into_response(),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct ChatReq {
+    prompt: String,
+    speak_reply: Option<bool>,
+}
+
+async fn chat_handler(
+    State(state): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<ChatReq>,
+) -> Response {
+    if !state.is_authorized(&headers) || !state.is_valid_origin(&headers) {
+        return unauthorized();
+    }
+    if let Err(e) = state.kill_switch.check() {
+        return with_security_headers(
+            (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": e })))
+                .into_response(),
+        );
+    }
+    let prompt = body.prompt.trim();
+    if prompt.is_empty() {
+        return with_security_headers(
+            (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Prompt cannot be empty" })))
+                .into_response(),
+        );
+    }
+    if crate::voice::is_halt_transcript(prompt) {
+        state.kill_switch.trip(format!("Chat emergency halt: '{}'", prompt));
+        return with_security_headers(
+            Json(serde_json::json!({ "ok": true, "kill_switch_triggered": true, "stdout": "Emergency kill switch tripped." }))
+                .into_response(),
+        );
+    }
+    state.platform.set_overlay_status(Some("🤖 Agent running chat command…"));
+    let res = crate::voice::run_agent_prompt(prompt).await;
+    state.platform.set_overlay_status(None);
+
+    match res {
+        Ok(r) => {
+            if body.speak_reply.unwrap_or(false) {
+                let spoken = if r.exit_code == 0 { "Done." } else { "Finished with an error." };
+                let _ = crate::voice::speak(spoken, None, None).await;
+            }
+            with_security_headers(
+                Json(serde_json::json!({
+                    "ok": r.exit_code == 0,
+                    "prompt": r.prompt,
+                    "stdout": r.stdout,
+                    "stderr": r.stderr,
+                    "exit_code": r.exit_code,
+                }))
+                .into_response(),
+            )
+        }
+        Err(e) => with_security_headers(
+            (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e.to_string() })))
+                .into_response(),
+        ),
+    }
+}
+
 async fn kill_switch_handler(
     State(state): State<Arc<DashboardState>>,
     headers: HeaderMap,
@@ -535,6 +669,8 @@ pub fn spawn_dashboard_server(
         .route("/api/login", post(login_handler))
         .route("/api/status", get(status_handler))
         .route("/api/policy", get(get_policy_handler).post(update_policy_handler))
+        .route("/api/voice/listen", post(voice_listen_handler))
+        .route("/api/chat", post(chat_handler))
         .route("/api/kill_switch", post(kill_switch_handler))
         .route("/api/audit", get(audit_handler))
         .route("/api/sessions", get(sessions_handler))

@@ -125,6 +125,33 @@
     button.warn { background: #b45309; border-color: transparent; }
     button.danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
 
+    .chat-bar {
+      background: var(--panel);
+      border: 1px solid rgba(139, 92, 246, 0.35);
+      border-radius: 14px;
+      padding: 14px 16px;
+      margin-bottom: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .chat-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .chat-row input { flex: 1; min-width: 240px; }
+    .chat-status { font-size: 12px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .chat-log {
+      display: none;
+      max-height: 180px;
+      overflow-y: auto;
+      background: #090910;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+    }
+    .chat-log.show { display: block; }
     .stats {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -340,6 +367,22 @@
         <button id="clearBtn" class="danger">Clear History</button>
       </div>
     </header>
+
+    <section class="chat-bar">
+      <div class="chat-row">
+        <input id="chatInput" type="text" placeholder="Chat or speak to control your Mac (e.g. 'Open Calculator and compute 1512 * 2', or say 'stop' to halt)…" />
+        <button id="voiceBtn" title="Record 5s from microphone &amp; transcribe locally via Whisper">&#127908; Voice (5s)</button>
+        <button id="chatSendBtn" class="primary">Run Command</button>
+      </div>
+      <div class="chat-status">
+        <span id="chatStatusText">Skydive-style Chat &amp; Local Voice Control · Dispatches via local <code>opencode run</code> · Saying "stop" or "halt" trips the Kill Switch</span>
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+          <input id="voiceAutoSend" type="checkbox" style="min-width:0;width:auto;accent-color:#7c3aed" />
+          Auto-run voice
+        </label>
+      </div>
+      <div id="chatLog" class="chat-log"></div>
+    </section>
 
     <section class="stats">
       <div class="stat-card"><div class="stat-label">Total Invocations</div><div class="stat-val" id="stTotal">0</div></div>
@@ -1153,6 +1196,96 @@
         msg.style.color = "var(--green)";
         msg.textContent = "Reset to default policy rules.";
         await loadStatus();
+      }
+    });
+
+    // --- Skydive-Style Chat & Local Voice Command Bar ---
+    async function runChatCommand(promptText, speakReply = false) {
+      const prompt = String(promptText || "").trim();
+      if (!prompt) return;
+      const sendBtn = document.getElementById("chatSendBtn");
+      const statusEl = document.getElementById("chatStatusText");
+      const logEl = document.getElementById("chatLog");
+      sendBtn.disabled = true;
+      statusEl.textContent = `Running: "${prompt}"…`;
+      logEl.classList.add("show");
+      logEl.textContent = `> ${prompt}\nRunning via local OpenCode agent…`;
+      try {
+        const res = await apiFetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt, speak_reply: speakReply }),
+        });
+        if (!res) return;
+        const data = await res.json();
+        if (data.kill_switch_triggered) {
+          statusEl.textContent = "Emergency kill switch tripped.";
+          logEl.textContent = `> ${prompt}\n${data.stdout || "Halted."}`;
+        } else if (data.ok) {
+          statusEl.textContent = `Completed: "${prompt}"`;
+          logEl.textContent = `> ${prompt}\n${(data.stdout || "Done.").trim()}`;
+        } else {
+          statusEl.textContent = `Error: ${data.error || "Command failed"}`;
+          logEl.textContent = `> ${prompt}\n${(data.stderr || data.error || "Failed").trim()}`;
+        }
+        await Promise.all([loadStatus(), loadAudit()]);
+      } catch (e) {
+        statusEl.textContent = `Error: ${e.message}`;
+      } finally {
+        sendBtn.disabled = false;
+      }
+    }
+
+    document.getElementById("chatSendBtn").addEventListener("click", () => {
+      const inp = document.getElementById("chatInput");
+      runChatCommand(inp.value, false);
+    });
+    document.getElementById("chatInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runChatCommand(e.target.value, false);
+      }
+    });
+    document.getElementById("voiceBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("voiceBtn");
+      const statusEl = document.getElementById("chatStatusText");
+      const inp = document.getElementById("chatInput");
+      const autoSend = document.getElementById("voiceAutoSend").checked;
+      btn.disabled = true;
+      btn.textContent = "🎙 Listening (5s)…";
+      statusEl.textContent = "Listening from microphone (100% local Whisper transcription)…";
+      try {
+        const res = await apiFetch("/api/voice/listen", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ duration_secs: 5, auto_send: false }),
+        });
+        if (!res) return;
+        const data = await res.json();
+        if (!data.ok) {
+          statusEl.textContent = `Voice error: ${data.error || "Microphone failed"}`;
+          return;
+        }
+        if (data.kill_switch_triggered) {
+          statusEl.textContent = `Voice Emergency Halt triggered ("${data.transcript}")`;
+          await loadStatus();
+          return;
+        }
+        const tx = (data.transcript || "").trim();
+        if (!tx) {
+          statusEl.textContent = "No speech detected. Try again.";
+          return;
+        }
+        inp.value = tx;
+        statusEl.textContent = `Heard (${data.backend || "whisper"}): "${tx}"`;
+        if (autoSend) {
+          await runChatCommand(tx, true);
+        }
+      } catch (e) {
+        statusEl.textContent = `Voice error: ${e.message}`;
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = "&#127908; Voice (5s)";
       }
     });
 

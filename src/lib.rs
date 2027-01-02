@@ -8,6 +8,7 @@ pub mod safety;
 pub mod server;
 pub mod transport;
 pub mod vision;
+pub mod voice;
 
 pub use config::Config;
 pub use platform::Platform;
